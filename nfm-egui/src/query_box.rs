@@ -51,6 +51,20 @@ impl QueryBox<'_> {
             prompt,
             appearance.palette.accent,
         );
+        // What is typed with Alt held belongs to a chord, not to the text: a
+        // chord nobody took types nothing. AltGr comes with neither Alt nor
+        // Ctrl, and egui gives no text with Ctrl.
+        if self.interactive && ui.memory(|memory| memory.has_focus(self.id)) {
+            ui.input_mut(|input| {
+                let mut alt = false;
+                input.events.retain(|event| {
+                    let typed = !(alt && matches!(event, egui::Event::Text(_)));
+                    alt = matches!(event, egui::Event::Key { pressed: true, modifiers, .. }
+                        if modifiers.alt && !modifiers.ctrl);
+                    typed
+                });
+            });
+        }
         let width = (ui.available_width() - self.reserve).max(1.0);
         let edit = egui::TextEdit::singleline(text)
             .id(self.id)

@@ -4594,6 +4594,35 @@ mod query_parity_tests {
         assert!(event.is_none());
     }
     #[test]
+    fn a_chord_with_alt_that_nothing_takes_types_nothing() {
+        let (ctx, mut picker) = make();
+        wait(&mut picker);
+        // The frame that gives the query the keys.
+        draw(&ctx, &mut picker, Vec::new());
+        let text = |text: &str| egui::Event::Text(text.into());
+        draw(&ctx, &mut picker, vec![modified_key(Key::R, Modifiers::ALT), text("r")]);
+        assert_eq!(picker.query(), "");
+        // The next key's text is typed, and so is what is typed alone.
+        draw(
+            &ctx,
+            &mut picker,
+            vec![
+                modified_key(Key::R, Modifiers::ALT | Modifiers::SHIFT),
+                text("R"),
+                key(Key::S),
+                text("s"),
+            ],
+        );
+        assert_eq!(picker.query(), "s");
+        // AltGr, as winit gives it on Windows: with neither Alt nor Ctrl.
+        draw(&ctx, &mut picker, vec![key(Key::Q), text("@")]);
+        assert_eq!(picker.query(), "s@");
+        // With Ctrl too the text is egui's not to give: none is taken here.
+        let both = Modifiers::ALT | Modifiers::CTRL;
+        draw(&ctx, &mut picker, vec![modified_key(Key::Q, both), text("q")]);
+        assert_eq!(picker.query(), "s@q");
+    }
+    #[test]
     fn alt_space_quick_select_restores_focus_and_selects_without_accepting() {
         let (ctx, mut picker) = make();
         wait(&mut picker);
