@@ -534,6 +534,57 @@ mod yank_paint_tests {
     }
 
     #[test]
+    fn quick_select_labels_only_the_columns_shown() {
+        // Even rows have a word in the ten columns shown and one past them;
+        // odd rows have only the one past them.
+        let text: String = (0..20)
+            .map(|row| {
+                let near = if row % 2 == 0 {
+                    format!("near{row}")
+                } else {
+                    String::new()
+                };
+                format!("{near:<20}far{row}\n")
+            })
+            .collect();
+        let ctx = Context::default();
+        let mut copy = PreviewCopyMode::text(&Preview::Text(text), 0, 4).unwrap();
+        copy.viewport_columns = 10;
+        let labels = |copy: &PreviewCopyMode| {
+            let quick = copy.quick_select.as_ref().unwrap();
+            let mut labels: Vec<_> = quick
+                .hints
+                .iter()
+                .map(|hint| (hint.range.start.y, hint.label.clone()))
+                .collect();
+            labels.sort();
+            labels
+        };
+        let rows = |labels: &[(u64, &str)]| {
+            labels
+                .iter()
+                .map(|&(row, label)| (row, label.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        // The first letters go to the words shown, newest first.
+        assert!(copy.open_quick_select(true, 4));
+        assert_eq!(labels(&copy), rows(&[(0, "s"), (2, "a")]));
+        copy.input(&ctx, &[key(Key::PageDown)], 4);
+        assert_eq!(labels(&copy), rows(&[(4, "s"), (6, "a")]));
+        // A line yank labels only rows with a word shown, nearest first.
+        copy.cancel_quick_select();
+        assert!(copy.open_quick_select(true, 4));
+        let origin = copy.mode.cursor;
+        copy.quick_select
+            .as_mut()
+            .unwrap()
+            .set_purpose(crate::quick_select::Purpose::YankLines { origin });
+        assert_eq!(labels(&copy), rows(&[(2, "a")]));
+        copy.input(&ctx, &[key(Key::PageDown)], 4);
+        assert_eq!(labels(&copy), rows(&[(4, "a"), (6, "s")]));
+    }
+
+    #[test]
     fn search_prompt_toggles_regex_navigates_and_reports_invalid_patterns() {
         fn ctrl(key: Key) -> Event {
             Event::Key {
@@ -1164,29 +1215,29 @@ impl PreviewCopyMode {
         self.hide_decorations();
         self.quick_origin = Some((self.mode.clone(), self.top, self.left));
         self.mode.clear_pending_for_navigation();
-        let quick = crate::quick_select::QuickSelect::new(
+        let quick = crate::quick_select::QuickSelect::new_visible(
             self.mode.generation.unwrap_or(0),
             from_copy,
             self.view(rows),
             |row| self.document.row(row).map(|row| row.text),
+            |cell| self.shown(cell),
         );
         self.show_quick_select(quick)
     }
 
-    /// Show `quick`, its hints kept to the columns shown; with none built,
-    /// quick select ends. Whether it shows.
+    /// Whether `cell` is in the columns shown: only those take quick select
+    /// labels.
+    fn shown(&self, cell: CellPosition) -> bool {
+        cell.x >= self.left && cell.x < self.left.saturating_add(self.viewport_columns)
+    }
+
+    /// Show `quick`; with none built, quick select ends. Whether it shows.
     fn show_quick_select(&mut self, quick: Option<crate::quick_select::QuickSelect>) -> bool {
         self.quick_select = quick;
-        if let Some(quick) = &mut self.quick_select {
-            quick.hints.retain(|hint| {
-                hint.range.start.x >= self.left
-                    && hint.range.start.x < self.left.saturating_add(self.viewport_columns)
-            });
-            true
-        } else {
+        if self.quick_select.is_none() {
             self.quick_origin = None;
-            false
         }
+        self.quick_select.is_some()
     }
 
     /// Cancel returns whether the picker should return to results/query focus.
@@ -1485,7 +1536,7 @@ impl PreviewCopyMode {
                         let paged = quick.paged(
                             down,
                             |row| self.document.row(row).map(|row| row.text),
-                            |_| true,
+                            |cell| self.shown(cell),
                         );
                         self.top = crate::quick_select::QuickSelect::paged_view(quick.view, down)
                             .viewport_top;
@@ -1827,7 +1878,7 @@ impl PreviewCopyMode {
                 let rebuilt = quick.at(
                     self.view(rows),
                     |row| self.document.row(row).map(|row| row.text),
-                    |_| true,
+                    |cell| self.shown(cell),
                 );
                 self.show_quick_select(rebuilt);
             }
