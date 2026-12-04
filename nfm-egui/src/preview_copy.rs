@@ -480,15 +480,16 @@ mod yank_paint_tests {
                 && text.galley.job.sections[0].format.color == hint_color)));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::LineSegment { stroke, .. } if stroke.color == hint_color)));
-        let _ = paint(&ctx, &mut copy, &[key(Key::PageDown)]);
-        assert_eq!(copy.top, 4);
-        let _ = paint(&ctx, &mut copy, &[]);
-        assert_eq!(copy.top, 4);
         let origin = copy.mode.cursor;
         copy.quick_select
             .as_mut()
             .unwrap()
             .set_purpose(crate::quick_select::Purpose::YankLines { origin });
+        // A page keeps what the hints are for.
+        let _ = paint(&ctx, &mut copy, &[key(Key::PageDown)]);
+        assert_eq!(copy.top, 4);
+        let _ = paint(&ctx, &mut copy, &[]);
+        assert_eq!(copy.top, 4);
         let label = copy.first_quick_hint().unwrap().0;
         let output = paint(&ctx, &mut copy, &[Event::Text(label)]);
         assert!(!copy.quick_select_active());
@@ -521,6 +522,15 @@ mod yank_paint_tests {
         let quick = copy.quick_select.as_ref().unwrap();
         let nearest = quick.hints.iter().find(|hint| hint.label == "a").unwrap();
         assert_eq!(nearest.range.start.y, origin.y + 1);
+        // A taller pane builds them again, still for a line yank.
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            copy.paint(ui, &appearance, 6)
+        })
+        .textures_delta
+        .clear();
+        let quick = copy.quick_select.as_ref().unwrap();
+        assert_eq!(quick.view.viewport_rows, 6);
+        assert_eq!(quick.origin_row(), Some(origin.y));
     }
 
     #[test]
@@ -1154,23 +1164,19 @@ impl PreviewCopyMode {
         self.hide_decorations();
         self.quick_origin = Some((self.mode.clone(), self.top, self.left));
         self.mode.clear_pending_for_navigation();
-        self.rebuild_quick_select(from_copy, rows)
-    }
-
-    fn rebuild_quick_select(&mut self, from_copy: bool, rows: usize) -> bool {
-        let view = crate::copy_mode::View {
-            cursor: self.mode.cursor,
-            columns: self.document.columns(),
-            total_rows: self.document.rows(),
-            viewport_top: self.top,
-            viewport_rows: rows.max(1) as u32,
-        };
-        self.quick_select = crate::quick_select::QuickSelect::new(
+        let quick = crate::quick_select::QuickSelect::new(
             self.mode.generation.unwrap_or(0),
             from_copy,
-            view,
+            self.view(rows),
             |row| self.document.row(row).map(|row| row.text),
         );
+        self.show_quick_select(quick)
+    }
+
+    /// Show `quick`, its hints kept to the columns shown; with none built,
+    /// quick select ends. Whether it shows.
+    fn show_quick_select(&mut self, quick: Option<crate::quick_select::QuickSelect>) -> bool {
+        self.quick_select = quick;
         if let Some(quick) = &mut self.quick_select {
             quick.hints.retain(|hint| {
                 hint.range.start.x >= self.left
@@ -1476,13 +1482,16 @@ impl PreviewCopyMode {
                     crate::quick_select::InputAction::Page(down) => {
                         let quick = self.quick_select.as_ref().unwrap();
                         let from_copy = quick.from_copy;
-                        let purpose = quick.purpose();
+                        let paged = quick.paged(
+                            down,
+                            |row| self.document.row(row).map(|row| row.text),
+                            |_| true,
+                        );
                         self.top = crate::quick_select::QuickSelect::paged_view(quick.view, down)
                             .viewport_top;
-                        if !self.rebuild_quick_select(from_copy, rows) {
+                        if !self.show_quick_select(paged) {
                             return !from_copy;
                         }
-                        self.quick_select.as_mut().unwrap().set_purpose(purpose);
                     }
                     crate::quick_select::InputAction::Select { cell, .. } => {
                         let quick = self.quick_select.take().unwrap();
@@ -1815,11 +1824,12 @@ impl PreviewCopyMode {
             if quick.view.viewport_rows != rows.max(1) as u32
                 || previous_columns != self.viewport_columns
             {
-                let from_copy = quick.from_copy;
-                let purpose = quick.purpose();
-                if self.rebuild_quick_select(from_copy, rows) {
-                    self.quick_select.as_mut().unwrap().set_purpose(purpose);
-                }
+                let rebuilt = quick.at(
+                    self.view(rows),
+                    |row| self.document.row(row).map(|row| row.text),
+                    |_| true,
+                );
+                self.show_quick_select(rebuilt);
             }
         }
         if let Some(quick) = &self.quick_select {

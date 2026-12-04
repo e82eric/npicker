@@ -75,6 +75,8 @@ pub struct QuickSelect {
     /// Set through `set_purpose`, which relabels the hints to match.
     purpose: Purpose,
     alphabet: Alphabet,
+    /// What the hints match, for a rebuild at another view.
+    patterns: Vec<Regex>,
 }
 
 pub enum InputAction {
@@ -185,6 +187,38 @@ impl QuickSelect {
         view
     }
 
+    /// The same hints a page up or down, for the same purpose: see `at`.
+    pub fn paged(
+        &self,
+        down: bool,
+        read: impl FnMut(u64) -> Option<TextRow>,
+        visible: impl FnMut(SnapshotCell) -> bool,
+    ) -> Option<Self> {
+        self.at(Self::paged_view(self.view, down), read, visible)
+    }
+
+    /// The same hints built again at `view` of the same document: the same
+    /// patterns, letters and purpose, with nothing typed. None if the rows
+    /// cannot be read.
+    pub fn at(
+        &self,
+        view: SnapshotView,
+        read: impl FnMut(u64) -> Option<TextRow>,
+        visible: impl FnMut(SnapshotCell) -> bool,
+    ) -> Option<Self> {
+        let mut quick = Self::new_matching(
+            self.generation,
+            self.from_copy,
+            view,
+            &self.patterns,
+            &self.alphabet,
+            read,
+            visible,
+        )?;
+        quick.set_purpose(self.purpose);
+        Some(quick)
+    }
+
     pub fn new(
         generation: u64,
         from_copy: bool,
@@ -240,6 +274,7 @@ impl QuickSelect {
             prefix: String::new(),
             purpose: Purpose::Navigate,
             alphabet: alphabet.clone(),
+            patterns: patterns.to_vec(),
             hints: ranges
                 .into_iter()
                 .zip(labels)
@@ -404,13 +439,72 @@ mod tests {
         };
         let mut initial = QuickSelect::new(42, true, view, read).unwrap();
         initial.prefix = "a".into();
-        let paged = QuickSelect::new(42, initial.from_copy, up, read).unwrap();
+        let paged = initial.paged(false, read, |_| true).unwrap();
+        assert_eq!(paged.view.viewport_top, up.viewport_top);
         assert!(paged.prefix.is_empty());
         assert_eq!(paged.generation, 42);
         assert!(paged.from_copy);
         assert_eq!(paged.hints.len(), 3);
         assert_eq!(paged.hints[0].range.start.y, 3);
         assert_eq!(paged.hints[2].range.start.y, 1);
+    }
+
+    #[test]
+    fn a_rebuild_keeps_the_patterns_letters_and_purpose() {
+        let view = SnapshotView {
+            viewport_rows: 2,
+            total_rows: 4,
+            columns: 32,
+            ..Default::default()
+        };
+        // Each row has three words; the pattern hints only the third, at x 6.
+        let read = |y: u64| Some(row(&format!("x{y} y{y} 7{y}"), false));
+        let pattern = Regex::new(r"7\d").unwrap();
+        let mut quick = QuickSelect::new_matching(
+            1,
+            true,
+            view,
+            std::slice::from_ref(&pattern),
+            &Alphabet::new("jk").unwrap(),
+            read,
+            |_| true,
+        )
+        .unwrap();
+        let origin = SnapshotCell { x: 0, y: 3 };
+        quick.set_purpose(Purpose::YankLines { origin });
+        let same = |rebuilt: &QuickSelect, rows: &[u64]| {
+            assert_eq!((rebuilt.generation, rebuilt.from_copy), (1, true));
+            assert_eq!(rebuilt.origin_row(), Some(3));
+            let mut hinted: Vec<_> = rebuilt
+                .hints
+                .iter()
+                .map(|hint| hint.range.start.y)
+                .collect();
+            hinted.sort_unstable();
+            assert_eq!(hinted, rows);
+            for hint in &rebuilt.hints {
+                assert_eq!(hint.range.start.x, 6);
+                assert!(hint.label.bytes().all(|letter| b"jk".contains(&letter)));
+            }
+        };
+        // A page down shows rows 2 and 3; the origin's row has no hint.
+        let paged = quick.paged(true, read, |_| true).unwrap();
+        assert_eq!(paged.view.viewport_top, 2);
+        same(&paged, &[2]);
+        // Taller, at the top: rows 0 to 2 are hinted.
+        let taller = quick
+            .at(
+                SnapshotView {
+                    viewport_rows: 4,
+                    ..view
+                },
+                read,
+                |_| true,
+            )
+            .unwrap();
+        same(&taller, &[0, 1, 2]);
+        assert!(quick.at(view, |_| None, |_| true).is_none());
+        assert!(quick.paged(true, |_| None, |_| true).is_none());
     }
     #[test]
     fn rebuilding_hints_filters_partial_rows_and_exposes_new_words() {
