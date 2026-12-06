@@ -410,6 +410,11 @@ pub struct PickerConfig {
     /// Host metadata; the Ghostty-style panel has no separate title row.
     pub title: String,
     pub initial_query: String,
+    /// The row the selection starts on, by its number in its source (the
+    /// first member's, in a picker of several): where the rows found for
+    /// `initial_query` have it, and on the first of them where they do not.
+    /// A picker shown again is so left on the row it was left on.
+    pub initial_row: Option<usize>,
     pub result_rows: usize,
     /// Hosts can enable this for theme/action lists that accept a single click.
     pub accept_on_click: bool,
@@ -437,6 +442,7 @@ impl Default for PickerConfig {
             layout: Layout::QueryBottom,
             title: "Picker".into(),
             initial_query: String::new(),
+            initial_row: None,
             result_rows: 7,
             accept_on_click: false,
             bindings: Vec::new(),
@@ -661,6 +667,13 @@ pub struct Picker<S: ItemsSource + Send + Sync + 'static> {
     displayed: Option<Update<S>>,
     completion_snapshot: Option<Arc<crate::session::Joined<S>>>,
     selected: usize,
+    /// The row to start on, until it is found or there is no more to find,
+    /// or the selection or the query is changed: see
+    /// `PickerConfig::initial_row`.
+    start: Option<usize>,
+    /// The row started on was found, and the list is not yet scrolled to
+    /// show as much round it as it can.
+    started: bool,
     /// The line of the list nearest the query on screen, counting from the
     /// query out.
     visible_top: usize,
@@ -760,6 +773,7 @@ where
         let query_cursor = query.len();
         config.bindings = resolved_bindings(config.bindings);
         config.commands = resolved_commands(config.commands);
+        let start = config.initial_row;
         Self {
             id: id_slot.id(),
             _id_slot: id_slot,
@@ -771,6 +785,8 @@ where
             displayed: None,
             completion_snapshot: None,
             selected: 0,
+            start,
+            started: false,
             visible_top: 0,
             titles: Vec::new(),
             focus_query: true,
@@ -850,6 +866,7 @@ where
         self.query = query;
         self.query_cursor = self.query.len();
         self.session = session;
+        self.start = None;
         self.revision = 0;
         self.transition_pending = true;
         if let Some(displayed) = &mut self.displayed {
@@ -902,6 +919,7 @@ where
         self.titles.clear();
         self.revision = self.revision.wrapping_add(1);
         self.selected = 0;
+        self.start = None;
         self.visible_top = 0;
         self.preview_key = None;
         self.scroll_offset = 0;
@@ -956,6 +974,7 @@ where
             self.dismissed_completion = None;
             self.revision = self.session.set_query(self.query.clone());
             self.selected = 0;
+            self.start = None;
             self.visible_top = 0;
             self.scroll_offset = 0;
             if let Some(preview) = &mut self.preview {
@@ -1801,6 +1820,18 @@ where
             // Another search starts at the first.
             let last = update.output.results.len().saturating_sub(1);
             self.selected = if same_query { self.selected.min(last) } else { 0 };
+            // The row to start on, once it has been found.
+            if let Some(row) = self.start {
+                let found = (update.output.results.iter())
+                    .position(|result| crate::session::place(result.node_index) == (0, row));
+                if let Some(found) = found {
+                    self.selected = found;
+                    self.started = true;
+                }
+                if found.is_some() || update.done {
+                    self.start = None;
+                }
+            }
             let new_index = update
                 .output
                 .results
@@ -1907,6 +1938,7 @@ where
             .displayed
             .as_ref()
             .map_or(0, |d| d.output.results.len());
+        self.start = None;
         if len > 0 {
             let next = self.selected.saturating_add_signed(delta).min(len - 1);
             if next != self.selected {
@@ -2354,6 +2386,7 @@ where
                 });
                 if response.clicked() {
                     self.leave_preview_focus();
+                    self.start = None;
                     self.selected = index;
                     self.focus_query = true;
                     self.scroll_offset = 0;
@@ -2365,6 +2398,7 @@ where
                     }
                 }
                 if response.double_clicked() {
+                    self.start = None;
                     self.selected = index;
                     if self.double_click_action().is_some() {
                         *double_click = true;
@@ -2830,6 +2864,15 @@ where
             )
             .floor()
             .clamp(1.0, u16::MAX as f32) as usize;
+        }
+        if std::mem::take(&mut self.started) {
+            // Started on a row far down the list, before it was known how
+            // many lines show: as many of the rows before it are shown as
+            // leave no line empty after the last.
+            let lines = self.displayed.as_ref().map_or(0, |d| d.output.results.len())
+                + self.titles().len();
+            self.visible_top =
+                self.visible_top.min(lines.saturating_sub(self.visible_result_rows));
         }
         self.keep_selected_visible();
         let has_preview = self.visible_preview_rows > 0;
@@ -7625,6 +7668,17 @@ mod fed_tests {
             Picker::new_fed("fed", &ctx, config, move |asked| said.lock().unwrap().push(asked));
         (ctx, asks, picker, feed)
     }
+    /// As `make`, to start on the row `row` of its source.
+    fn starting(query: &str, row: usize) -> (Context, Asks, Picker<Rows>, Feed<Rows>) {
+        let ctx = Context::default();
+        let asks = Asks::default();
+        let said = asks.clone();
+        let config =
+            PickerConfig { initial_query: query.to_owned(), initial_row: Some(row), ..Default::default() };
+        let (picker, feed) =
+            Picker::new_fed(("fed-starting", row), &ctx, config, move |asked| said.lock().unwrap().push(asked));
+        (ctx, asks, picker, feed)
+    }
     fn page(rows: &[(usize, &str)]) -> Page {
         Page {
             version: 1,
@@ -7699,6 +7753,67 @@ mod fed_tests {
         for shown in ["alpha.rs", "beta.rs", "Name of file", "2/9"] {
             assert!(painted.contains(shown), "{shown} is not painted");
         }
+    }
+
+    #[test]
+    fn it_starts_on_the_row_it_is_told_to_once_that_row_is_found() {
+        let ctx = Context::default();
+        let asks = Asks::default();
+        let said = asks.clone();
+        let config = PickerConfig { initial_row: Some(7), ..Default::default() };
+        let (mut picker, feed) =
+            Picker::<Rows>::new_fed("fed-start", &ctx, config, move |asked| said.lock().unwrap().push(asked));
+        let asked = last(&asks);
+        // Not among the first found, of a source with more to come.
+        feed.found(found(&asked, page(&[(40, "alpha.rs"), (3, "gamma.rs")]), 2, 9, false));
+        picker.poll();
+        assert_eq!((picker.selected, picker.selection().unwrap().item), (0, 40));
+        // Found: by its number, wherever it is in the list.
+        let rows = [(40, "alpha.rs"), (3, "gamma.rs"), (7, "beta.rs")];
+        feed.found(found(&asked, page(&rows), 3, 9, false));
+        picker.poll();
+        assert_eq!((picker.selected, picker.selection().unwrap().item), (2, 7));
+        // Once: the selection then stays where it is in the list.
+        feed.found(found(&asked, page(&[(9, "nine"), (40, "alpha.rs"), (3, "gamma.rs"), (7, "beta.rs")]), 4, 9, true));
+        picker.poll();
+        assert_eq!((picker.selected, picker.selection().unwrap().item), (2, 3));
+
+        // A row moved to before it is found is where the selection stays,
+        let (_, asks, mut picker, feed) = starting("", 7);
+        let asked = last(&asks);
+        feed.found(found(&asked, page(&[(40, "alpha.rs"), (3, "gamma.rs")]), 2, 9, false));
+        picker.poll();
+        picker.move_selection(1);
+        feed.found(found(&asked, page(&rows), 3, 9, true));
+        picker.poll();
+        assert_eq!(picker.selection().unwrap().item, 3);
+        // and another query starts on its first row.
+        let (_, asks, mut picker, feed) = starting("", 7);
+        picker.set_query("a");
+        feed.found(found(&last(&asks), page(&rows), 3, 9, true));
+        picker.poll();
+        assert_eq!(picker.selection().unwrap().item, 40);
+        // A row there is not leaves it on the first.
+        let (_, asks, mut picker, feed) = starting("", 99);
+        feed.found(found(&last(&asks), page(&rows), 3, 9, true));
+        picker.poll();
+        assert_eq!((picker.selection().unwrap().item, picker.start), (40, None));
+    }
+
+    #[test]
+    fn a_row_started_on_far_down_the_list_is_shown_with_the_rows_before_it() {
+        let (ctx, asks, mut picker, feed) = starting("", 28);
+        let names: Vec<String> = (0..30).map(|row| format!("row-{row:02}.rs")).collect();
+        let rows: Vec<(usize, &str)> = names.iter().map(|name| name.as_str()).enumerate().collect();
+        feed.found(found(&last(&asks), page(&rows), 30, 30, true));
+        let painted = painted(&ctx, &mut picker);
+        assert_eq!(picker.selection().unwrap().item, 28);
+        // No line of the list is left empty after the last row.
+        let slots = picker.visible_result_rows;
+        assert!(slots > 2 && slots < 30, "{slots} lines");
+        let top = picker.visible_top;
+        assert!(top + slots <= 30 && top + slots > 28, "from line {top}");
+        assert!(painted.contains("row-28.rs") && painted.contains(&format!("row-{top:02}.rs")));
     }
 
     #[test]
