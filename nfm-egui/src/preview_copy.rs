@@ -148,8 +148,29 @@ mod yank_paint_tests {
         let copy = PreviewCopyMode::host(anchored(anchor), 10, 5).unwrap();
         assert_eq!(copy.mode.cursor, anchor);
         // Scrolled away from the anchor, the cursor starts at the viewport's top.
-        let copy = PreviewCopyMode::host(anchored(anchor), 20, 5).unwrap();
+        let mut copy = PreviewCopyMode::host(anchored(anchor), 20, 5).unwrap();
         assert_eq!(copy.mode.cursor, CellPosition { x: 0, y: 20 });
+        // Taking focus does not scroll: the cursor goes inside the scroll
+        // padding, which showing it there would otherwise scroll to keep.
+        copy.set_scroll_padding(1);
+        copy.keep_view(5);
+        copy.reveal(5);
+        assert_eq!((copy.mode.cursor, copy.top), (CellPosition { x: 0, y: 21 }, 20));
+        // An anchor in the padding gives way too, at the bottom as at the top.
+        let mut copy = PreviewCopyMode::host(anchored(anchor), 8, 5).unwrap();
+        copy.set_scroll_padding(2);
+        copy.keep_view(5);
+        copy.reveal(5);
+        assert_eq!((copy.mode.cursor, copy.top), (CellPosition { x: 0, y: 10 }, 8));
+        // One clear of the padding stays, and so does one at the document's
+        // start, where there is nothing to scroll to.
+        let mut copy = PreviewCopyMode::host(anchored(anchor), 10, 5).unwrap();
+        copy.keep_view(5);
+        assert_eq!((copy.mode.cursor, copy.top), (anchor, 10));
+        let mut copy = PreviewCopyMode::host(anchored(anchor), 0, 5).unwrap();
+        copy.keep_view(5);
+        copy.reveal(5);
+        assert_eq!((copy.mode.cursor, copy.top), (CellPosition { x: 0, y: 0 }, 0));
     }
 
     #[test]
@@ -1418,6 +1439,31 @@ impl PreviewCopyMode {
             self.view(rows),
             self.mode.scroll_padding(),
         );
+    }
+    /// Moves the cursor as little as leaves the viewport where it is: a
+    /// cursor nearer the top or bottom than the scroll padding would scroll
+    /// the document when next shown. For a viewport that was just made,
+    /// since taking focus does not scroll.
+    pub(crate) fn keep_view(&mut self, rows: usize) {
+        let view = self.view(rows);
+        let padding = self.mode.scroll_padding();
+        if crate::copy_controller::revealed_viewport_top(self.mode.cursor, view, padding)
+            == self.top
+        {
+            return;
+        }
+        let height = (rows.max(1) as u64).min(view.total_rows.max(1));
+        let padding = u64::from(padding).min((height - 1) / 2);
+        let cursor = CellPosition {
+            x: 0,
+            y: self
+                .mode
+                .cursor
+                .y
+                .clamp(self.top + padding, self.top + height - 1 - padding),
+        };
+        self.mode.cursor = cursor;
+        self.search_anchor = cursor;
     }
     fn search(&mut self, ctx: &Context, pattern: &str, forward: bool, count: u32, regex: bool) {
         self.search_job = None;

@@ -1337,6 +1337,7 @@ where
         );
         if let Some(viewport) = &mut copy {
             viewport.set_scroll_padding(self.cursor_scroll_padding);
+            viewport.keep_view(self.visible_preview_rows);
         }
         self.preview_viewport = copy;
     }

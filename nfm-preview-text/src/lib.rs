@@ -224,6 +224,9 @@ pub struct TextDocument {
     rows: Vec<Row>,
     columns: usize,
     highlight_line: Option<usize>,
+    /// The one-based line the preview is about: the highlighted line, or
+    /// else the centered one. Copy mode starts on it.
+    anchor_line: Option<usize>,
 }
 impl TextDocument {
     /// This document with rows of at most `columns` cells. Line numbers,
@@ -238,6 +241,7 @@ impl TextDocument {
             rows,
             columns: self.columns.min(columns),
             highlight_line: self.highlight_line,
+            anchor_line: self.anchor_line,
         })
     }
     /// First row showing zero-based source `line`.
@@ -327,6 +331,13 @@ impl TextDocument {
     }
 }
 impl CopyDocument for TextDocument {
+    fn anchor(&self) -> Option<CellPosition> {
+        let row = self.line_row(self.anchor_line?.checked_sub(1)?);
+        (row < self.rows.len()).then_some(CellPosition {
+            x: 0,
+            y: row as u64,
+        })
+    }
     fn line_number(&self, row: u64) -> Option<u64> {
         self.rows.get(row as usize).map(|row| row.line as u64)
     }
@@ -571,6 +582,7 @@ pub fn render_document(
         rows,
         columns,
         highlight_line: request.highlight_line,
+        anchor_line: request.highlight_line.or(request.center_line),
     }))
 }
 type Resolver<T> =
@@ -799,6 +811,29 @@ mod tests {
         assert_eq!(shape(true), (4, 4));
         assert_eq!(shape(false), (2, 2));
         assert_eq!(shape(true), (4, 4));
+    }
+    #[test]
+    fn copy_mode_starts_on_the_highlighted_line_or_else_the_centered_one() {
+        let text = "one\ntwo is a long line\nthree\nfour";
+        let anchor = |highlight, center, wrap: Option<usize>| {
+            let mut request = TextPreviewRequest::snapshot(text);
+            request.syntax = Some(SyntaxChoice::PlainText);
+            request.highlight_line = highlight;
+            request.center_line = center;
+            let document =
+                render_document(&request, &TextPreviewOptions::default(), &|| false).unwrap();
+            wrap.map_or(document.clone(), |columns| document.wrapped(columns))
+                .anchor()
+                .map(|cell| (cell.x, cell.y))
+        };
+        assert_eq!(anchor(None, None, None), None);
+        assert_eq!(anchor(Some(3), None, None), Some((0, 2)));
+        assert_eq!(anchor(None, Some(4), None), Some((0, 3)));
+        assert_eq!(anchor(Some(2), Some(4), None), Some((0, 1)));
+        // Wrapped, a line starts lower: line two takes three rows of eight.
+        assert_eq!(anchor(Some(3), None, Some(8)), Some((0, 4)));
+        // A line the document has not is no anchor.
+        assert_eq!(anchor(Some(9), None, None), None);
     }
     #[test]
     fn highlighted_rows_do_not_color_viewport_padding() {
