@@ -1087,6 +1087,7 @@ pub struct DocumentPreviewProvider<T> {
     layout: Mutex<Option<Arc<DocumentLayout>>>,
     published: Mutex<Option<Published>>,
     highlight: egui::Color32,
+    max_columns: Option<usize>,
 }
 impl<T> DocumentPreviewProvider<T> {
     pub fn new(
@@ -1103,7 +1104,15 @@ impl<T> DocumentPreviewProvider<T> {
             layout: Mutex::new(None),
             published: Mutex::new(None),
             highlight,
+            max_columns: None,
         }
+    }
+    /// Lays the document out no wider than `columns` cells, in a pane that
+    /// is wider: long lines of prose are hard to read. What is past them
+    /// is left empty.
+    pub fn max_columns(mut self, columns: usize) -> Self {
+        self.max_columns = Some(columns.max(1));
+        self
     }
 }
 impl<T: Clone + Send + 'static> PreviewProvider<T> for DocumentPreviewProvider<T> {
@@ -1116,17 +1125,20 @@ impl<T: Clone + Send + 'static> PreviewProvider<T> for DocumentPreviewProvider<T
         cancel: Cancellation,
     ) -> Result<crate::preview::PreviewViewport, String> {
         let (document, range) = (self.resolve)(&request.selection)?;
+        let columns = self
+            .max_columns
+            .map_or(request.columns as usize, |most| most.min(request.columns as usize));
         let cached = self
             .layout
             .lock()
             .map_err(|_| "Document layout poisoned")?
             .clone();
         let layout = if let Some(layout) = cached.filter(|l| {
-            l.columns == request.columns as usize && Arc::ptr_eq(&l.document, &document)
+            l.columns == columns && Arc::ptr_eq(&l.document, &document)
         }) {
             layout
         } else {
-            let layout = document.layout(request.columns as usize, &cancel)?;
+            let layout = document.layout(columns, &cancel)?;
             *self.layout.lock().map_err(|_| "Document layout poisoned")? = Some(layout.clone());
             layout
         };
@@ -1510,6 +1522,27 @@ mod tests {
         selection.trim = true;
         assert_eq!(layout.selection_text(&selection).unwrap(), "a界b\n");
     }
+    #[test]
+    fn a_provider_with_a_most_width_lays_out_no_wider_in_a_wider_pane() {
+        let mut builder = DocumentBuilder::default();
+        push(&mut builder, "abcdefghijklmnop", false, Style::default());
+        let document = builder.finish();
+        let provider = DocumentPreviewProvider::new(
+            move |_: &crate::Selection<usize>| Ok((document.clone(), None)),
+            egui::Color32::YELLOW,
+        )
+        .max_columns(6);
+        let columns = |pane: u16| {
+            provider
+                .preview_viewport(request(0, pane), Cancellation::test())
+                .unwrap();
+            let copy = provider.copy_document(0, 0).unwrap().unwrap();
+            copy.metadata().unwrap().columns
+        };
+        assert_eq!(columns(12), 6);
+        assert_eq!(columns(4), 4);
+    }
+
     #[test]
     fn provider_reuses_large_layout_and_retains_copy_document_and_highlights() {
         let mut builder = DocumentBuilder::default();
