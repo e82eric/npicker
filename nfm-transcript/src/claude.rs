@@ -201,6 +201,18 @@ mod tests {
     }
 
     #[test]
+    fn the_summary_of_a_conversation_grown_too_long_is_left_out() {
+        let text = [
+            r#"{"type":"user","uuid":"u1","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","uuid":"u2","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"user","uuid":"u3","message":{"content":"carry on"}}"#,
+        ]
+        .join("\n");
+        let kinds: Vec<Kind> = session(&text).into_iter().map(|entry| entry.kind).collect();
+        assert_eq!(kinds, [Kind::Interrupted, Kind::Prompt("carry on".into())]);
+    }
+
+    #[test]
     fn notes_and_command_output_are_not_prompts() {
         let string = |text: &str| Value::String(text.into());
         assert_eq!(
