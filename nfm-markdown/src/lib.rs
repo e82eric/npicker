@@ -953,7 +953,9 @@ impl<'a> Markdown<'a> {
     }
 
     /// Cells padded to their column's widest, between bars, each column
-    /// aligned as the table says.
+    /// aligned as the table says. A row too long for the pane breaks between
+    /// the words of its last column, which is the one that runs long, and
+    /// goes on under that column.
     fn table_lines(&mut self, table: Table) {
         let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
         let widths: Vec<usize> = (0..columns)
@@ -969,10 +971,14 @@ impl<'a> Markdown<'a> {
             .collect();
         let bar = self.marker_style();
         let plain = self.style();
+        let mut under = self.indent();
+        for width in widths.iter().take(columns.saturating_sub(1)) {
+            under.push((" ".repeat(*width), plain));
+            under.push((" │ ".into(), bar));
+        }
         for (index, row) in table.rows.iter().enumerate() {
             self.begin_line();
-            // A row keeps its columns, so it breaks where the pane ends.
-            self.out.set_word_wrap(false);
+            self.out.set_hang(under.clone());
             for (column, width) in widths.iter().enumerate() {
                 if column > 0 {
                     self.out.push(" │ ", bar);
@@ -1000,13 +1006,25 @@ impl<'a> Markdown<'a> {
             if index + 1 == table.head_rows {
                 self.begin_line();
                 self.out.set_word_wrap(false);
-                let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
+                // The rule has no words to break between, so under a long
+                // last column it stops short and stays one row.
+                let mut rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
+                if let (Some(last), Some(head)) = (rule.last_mut(), table.rows.first()) {
+                    let named = head.get(columns - 1).map_or(0, |cell| cell_width(cell));
+                    let before: usize = widths.iter().rev().skip(1).map(|w| w + 3).sum();
+                    let room = RULE_WIDTH.saturating_sub(before).max(named);
+                    *last = "─".repeat(room.min(widths[columns - 1]));
+                }
                 self.out.push(&rule.join("─┼─"), bar);
                 self.out.end_line();
             }
         }
     }
 }
+
+/// The cells a table's rule under its head runs to, at most, where its last
+/// column is wider.
+const RULE_WIDTH: usize = 60;
 
 #[cfg(test)]
 mod tests {
@@ -1208,7 +1226,7 @@ mod tests {
                 row(0, ""),
             ]
         );
-        // Code and tables keep their columns: they break where the row ends.
+        // Code keeps its columns: it breaks where the row ends.
         assert_eq!(
             laid_out("```\nlet value = compute();\n```", 14),
             [row(0, "  let value ="), row(2, "compute();"), row(0, "")]
@@ -1236,9 +1254,31 @@ mod tests {
     }
 
     #[test]
+    fn a_long_table_row_goes_on_under_its_last_column() {
+        let long = format!(
+            "| key | what |\n|--|--|\n| one | {}end |\n| two | x |",
+            "word ".repeat(20)
+        );
+        let rows = laid_out(&long, 66);
+        assert_eq!(rows[0], row(0, "key │ what"));
+        // The rule stops short of the pane's edge and stays one row.
+        assert_eq!(
+            rows[1],
+            row(0, &format!("────┼─{}", "─".repeat(RULE_WIDTH - 6)))
+        );
+        assert_eq!(
+            rows[2],
+            row(0, &format!("one │ {}", "word ".repeat(12).trim_end()))
+        );
+        assert_eq!(rows[3], row(6, &format!("{}end", "word ".repeat(8))));
+        assert_eq!(rows[4..], [row(0, "two │ x"), row(0, "")]);
+    }
+
+    #[test]
     fn table_cells_keep_their_styles_and_columns_their_alignment() {
         let theme = Theme::default();
-        let writer = written("| name | n | mid |\n|:--|--:|:-:|\n| `a` | 1 | x |\n| bb | 22 | yyy |");
+        let writer =
+            written("| name | n | mid |\n|:--|--:|:-:|\n| `a` | 1 | x |\n| bb | 22 | yyy |");
         assert_eq!(
             writer.texts(),
             [
@@ -1252,7 +1292,10 @@ mod tests {
         let head = &writer.rows[0][0];
         assert_eq!((head.0.as_str(), head.1.flags), ("name", BOLD));
         let code = &writer.rows[2][0];
-        assert_eq!((code.0.as_str(), code.1.foreground), ("a", Some(theme.code)));
+        assert_eq!(
+            (code.0.as_str(), code.1.foreground),
+            ("a", Some(theme.code))
+        );
     }
 
     #[test]
@@ -1301,7 +1344,9 @@ mod tests {
     #[test]
     fn html_comments_are_left_out_and_breaks_break() {
         assert_eq!(
-            lines("<!-- hidden\nover lines -->\n\none<br>two <!-- no --> three\n\n<div>\nkept\n</div>"),
+            lines(
+                "<!-- hidden\nover lines -->\n\none<br>two <!-- no --> three\n\n<div>\nkept\n</div>"
+            ),
             ["one", "two  three", "", "<div>", "kept", "</div>", ""]
         );
     }
@@ -1340,10 +1385,17 @@ mod tests {
         let mut writer = DocumentWriter::default();
         writer.markdown("a `b` c\n\n```\nd\n```\n", &theme);
         let inline = &writer.rows[0][1];
-        assert_eq!((inline.0.as_str(), inline.1.foreground), ("b", Some(theme.code)));
+        assert_eq!(
+            (inline.0.as_str(), inline.1.foreground),
+            ("b", Some(theme.code))
+        );
         assert_eq!(inline.1.background, None);
         // Fenced code keeps the background the theme gives code.
-        let fenced = writer.rows.iter().flatten().find(|(text, _)| text.contains('d'));
+        let fenced = writer
+            .rows
+            .iter()
+            .flatten()
+            .find(|(text, _)| text.contains('d'));
         assert_eq!(fenced.unwrap().1.background, theme.code_background);
     }
 
