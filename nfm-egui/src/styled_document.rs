@@ -67,11 +67,16 @@ pub struct LineFormat {
     /// is not the line's text: it is neither searched nor copied. A pane too
     /// narrow to leave text room beside it leaves it out.
     pub hang: Vec<(String, Style)>,
+    /// The line is one row, cut where the pane ends: for a rule, which has
+    /// nothing to read past there. The whole of it is still copied.
+    pub cut: bool,
 }
 /// The start of a line's rows after its first, and how the line wraps.
 #[derive(PartialEq)]
 struct Hang {
     words: bool,
+    /// See `LineFormat::cut`.
+    cut: bool,
     /// One cell each.
     cells: Vec<(String, Style)>,
 }
@@ -215,7 +220,7 @@ impl DocumentBuilder {
         format: &LineFormat,
     ) -> Result<(), String> {
         let mut hang = 0;
-        if format.word_wrap || !format.hang.is_empty() {
+        if format.word_wrap || format.cut || !format.hang.is_empty() {
             // A hang is a cell to each text, so a row's cells stay in step.
             let cells: Vec<(String, Style)> = format
                 .hang
@@ -230,6 +235,7 @@ impl DocumentBuilder {
                 .collect();
             let wanted = Hang {
                 words: format.word_wrap,
+                cut: format.cut,
                 cells,
             };
             // Lines of a block share theirs.
@@ -519,6 +525,8 @@ impl StyledDocument {
             let columns = scaled_columns(columns, scale);
             let hang_id = self.line_hangs.get(line).copied().unwrap_or(0);
             let words = self.hang(hang_id).is_some_and(|hang| hang.words);
+            let cut = self.hang(hang_id).is_some_and(|hang| hang.cut);
+            let mut line_end = range.end;
             // The hang of the rows after the first, where there is room.
             let hang_width = self.hang(hang_id).map_or(0, |hang| hang.cells.len());
             let (hang_id, hang_width) = if hang_width + HANG_TEXT_ROOM <= columns {
@@ -539,6 +547,10 @@ impl StyledDocument {
                 }
                 let cells = UnicodeWidthStr::width(grapheme).max(1);
                 let mut w = cells.min(columns - if hang == 0 { 0 } else { hang_width });
+                if width + w > columns && cut {
+                    line_end = range.start + byte;
+                    break;
+                }
                 if width + w > columns {
                     let (end, row_width) = space.take().unwrap_or((byte, width));
                     rows.push(LayoutRow {
@@ -568,7 +580,7 @@ impl StyledDocument {
             }
             rows.push(LayoutRow {
                 start,
-                end: range.end,
+                end: line_end,
                 width,
                 wraps: false,
                 fill: self.fills.get(line).copied().flatten(),

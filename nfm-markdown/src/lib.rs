@@ -163,6 +163,11 @@ impl DocumentWriter {
     pub fn set_word_wrap(&mut self, word_wrap: bool) {
         self.format.word_wrap = word_wrap;
     }
+    /// Whether the lines ended from here are one row each, cut where the pane
+    /// ends.
+    pub fn set_cut(&mut self, cut: bool) {
+        self.format.cut = cut;
+    }
     /// What the rows after the first start with, of the lines ended from
     /// here: an indent the line's text hangs under.
     pub fn set_hang(&mut self, hang: Vec<(String, Style)>) {
@@ -442,6 +447,7 @@ impl<'a> Markdown<'a> {
         // The gap is plain, whatever the block before it was.
         self.out.set_hang(Vec::new());
         self.out.set_word_wrap(true);
+        self.out.set_cut(false);
         self.out.set_fill(None);
         if std::mem::take(&mut self.gap) && self.out.lines > 0 {
             let quoted = self
@@ -1006,25 +1012,16 @@ impl<'a> Markdown<'a> {
             if index + 1 == table.head_rows {
                 self.begin_line();
                 self.out.set_word_wrap(false);
-                // The rule has no words to break between, so under a long
-                // last column it stops short and stays one row.
-                let mut rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
-                if let (Some(last), Some(head)) = (rule.last_mut(), table.rows.first()) {
-                    let named = head.get(columns - 1).map_or(0, |cell| cell_width(cell));
-                    let before: usize = widths.iter().rev().skip(1).map(|w| w + 3).sum();
-                    let room = RULE_WIDTH.saturating_sub(before).max(named);
-                    *last = "─".repeat(room.min(widths[columns - 1]));
-                }
+                // The rule has no words to break between: it stops where
+                // the pane does.
+                self.out.set_cut(true);
+                let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
                 self.out.push(&rule.join("─┼─"), bar);
                 self.out.end_line();
             }
         }
     }
 }
-
-/// The cells a table's rule under its head runs to, at most, where its last
-/// column is wider.
-const RULE_WIDTH: usize = 60;
 
 #[cfg(test)]
 mod tests {
@@ -1261,11 +1258,8 @@ mod tests {
         );
         let rows = laid_out(&long, 66);
         assert_eq!(rows[0], row(0, "key │ what"));
-        // The rule stops short of the pane's edge and stays one row.
-        assert_eq!(
-            rows[1],
-            row(0, &format!("────┼─{}", "─".repeat(RULE_WIDTH - 6)))
-        );
+        // The rule stops at the pane's edge and stays one row.
+        assert_eq!(rows[1], row(0, &format!("────┼─{}", "─".repeat(60))));
         assert_eq!(
             rows[2],
             row(0, &format!("one │ {}", "word ".repeat(12).trim_end()))
