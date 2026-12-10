@@ -33,6 +33,8 @@ pub enum Kind {
         name: String,
         input: Value,
     },
+    /// The person stopped the turn under way.
+    Interrupted,
     /// What a tool gave back to the call `call`.
     ToolResult {
         call: String,

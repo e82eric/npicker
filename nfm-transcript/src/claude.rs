@@ -3,6 +3,8 @@
 use crate::{Entry, Kind};
 use serde_json::Value;
 
+pub mod stream;
+
 /// The conversation in a session file's text. Lines that are not messages,
 /// and messages that are Claude Code's own notes, are left out, as are those
 /// of subagents the file marks as such.
@@ -20,12 +22,17 @@ pub fn session(text: &str) -> Vec<Entry> {
 /// Adds what one record of a session says to `entries`: nothing, for a
 /// record that is no message of the conversation.
 pub fn message(record: &Value, entries: &mut Vec<Entry>) {
-    if record["isSidechain"] == true || record["isMeta"] == true {
+    // Not said by either: a subagent's in a session file, Claude Code's notes,
+    // and the summary it writes in place of a conversation grown too long.
+    let unsaid = ["isSidechain", "isMeta", "isSynthetic", "isCompactSummary"];
+    if unsaid.iter().any(|mark| record[*mark] == true) {
         return;
     }
     let entry = |kind| Entry {
         id: record["uuid"].as_str().map(str::to_owned),
-        parent: None,
+        // Named in what Claude Code prints as it runs; a session file marks
+        // a subagent's messages as a side chain instead.
+        parent: record["parent_tool_use_id"].as_str().map(str::to_owned),
         time: record["timestamp"].as_str().map(str::to_owned),
         kind,
     };
@@ -33,8 +40,13 @@ pub fn message(record: &Value, entries: &mut Vec<Entry>) {
     let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
     match record["type"].as_str() {
         Some("user") => {
-            if let Some(prompt) = typed_prompt(record) {
-                entries.push(entry(Kind::Prompt(prompt)));
+            match typed_prompt(record) {
+                // Claude Code's note of it, written as if the person had.
+                Some(note) if note.starts_with(INTERRUPTED) => {
+                    entries.push(entry(Kind::Interrupted));
+                }
+                Some(prompt) => entries.push(entry(Kind::Prompt(prompt))),
+                None => {}
             }
             for block in blocks.iter().filter(|block| block["type"] == "tool_result") {
                 entries.push(entry(Kind::ToolResult {
@@ -68,6 +80,10 @@ pub fn message(record: &Value, entries: &mut Vec<Entry>) {
         _ => {}
     }
 }
+
+/// How Claude Code's note that the person stopped a turn starts: it goes on
+/// `]`, or ` for tool use]`.
+const INTERRUPTED: &str = "[Request interrupted by user";
 
 /// What a tool gave back: its text, or the text blocks of it. Pictures and
 /// the like are left out.

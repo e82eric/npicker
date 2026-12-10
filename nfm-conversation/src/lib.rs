@@ -106,6 +106,7 @@ impl Conversation {
             Kind::ToolCall { name, input, .. } if self.look.tools == Tools::Summaries => {
                 self.action(&format!("→ {}", tool_summary(name, input)));
             }
+            Kind::Interrupted => self.action("■ Interrupted"),
             Kind::ToolCall { .. } | Kind::ToolResult { .. } | Kind::Thinking(_) => {}
         }
     }
