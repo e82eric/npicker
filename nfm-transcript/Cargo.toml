@@ -1,0 +1,9 @@
+[package]
+name = "nfm-transcript"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "What was said in a conversation with an agent, read from the agent's own records"
+
+[dependencies]
+serde_json = "1"

@@ -1401,6 +1401,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfm-conversation"
+version = "0.1.0"
+dependencies = [
+ "nfm-egui",
+ "nfm-markdown",
+ "nfm-transcript",
+]
+
+[[package]]
 name = "nfm-egui"
 version = "0.1.0"
 dependencies = [
@@ -1511,6 +1520,13 @@ dependencies = [
  "nfm-egui",
  "nfm-win32",
  "nfm_search_core",
+]
+
+[[package]]
+name = "nfm-transcript"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
