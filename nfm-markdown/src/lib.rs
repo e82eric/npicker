@@ -32,6 +32,9 @@ pub struct Theme {
     /// Inline code, and fenced code that isn't highlighted.
     pub code: Color32,
     pub code_background: Option<Color32>,
+    /// Behind inline code, which fenced code does not share: many to a
+    /// paragraph are loud with both a color and a background.
+    pub inline_code_background: Option<Color32>,
     /// The bat theme fenced code is highlighted with, such as `gruvbox-dark`; `None`,
     /// an unknown theme, or a language bat doesn't know leaves it in `code`.
     pub code_theme: Option<String>,
@@ -55,6 +58,7 @@ impl Default for Theme {
             heading_scales: vec![2.0, 1.5, 1.25],
             code: Color32::from_rgb(0xfe, 0x80, 0x19),
             code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
+            inline_code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
             code_theme: Some("gruvbox-dark".into()),
             link: Color32::from_rgb(0x83, 0xa5, 0x98),
             quote: Color32::from_rgb(0xa8, 0x99, 0x84),
@@ -512,7 +516,10 @@ impl<'a> Markdown<'a> {
             Event::Text(text) if self.metadata => self.metadata_lines(&text),
             Event::Text(text) => self.text(&text),
             Event::Code(code) | Event::InlineMath(code) | Event::DisplayMath(code) => {
-                let style = self.code_style();
+                let style = Style {
+                    background: self.theme.inline_code_background,
+                    ..self.code_style()
+                };
                 self.shown(&code, style);
             }
             Event::Html(html) => self.html(&html, true),
@@ -1322,6 +1329,22 @@ mod tests {
         assert_ne!(cells[19].background, theme.code_background.unwrap());
         assert!(cells[20].strikethrough && cells[29].strikethrough);
         assert_ne!(cells[29].foreground, Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn inline_code_has_a_background_of_its_own() {
+        let theme = Theme {
+            inline_code_background: None,
+            ..Theme::default()
+        };
+        let mut writer = DocumentWriter::default();
+        writer.markdown("a `b` c\n\n```\nd\n```\n", &theme);
+        let inline = &writer.rows[0][1];
+        assert_eq!((inline.0.as_str(), inline.1.foreground), ("b", Some(theme.code)));
+        assert_eq!(inline.1.background, None);
+        // Fenced code keeps the background the theme gives code.
+        let fenced = writer.rows.iter().flatten().find(|(text, _)| text.contains('d'));
+        assert_eq!(fenced.unwrap().1.background, theme.code_background);
     }
 
     #[test]
