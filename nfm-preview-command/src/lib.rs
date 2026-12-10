@@ -151,6 +151,28 @@ pub fn run_streaming(
     run_inner(spec, cancelled, output, false)
 }
 
+/// Keeps the start of what a command prints, up to `limit` bytes: what a
+/// caller of `run_streaming` has to show of stdout if the command fails.
+pub fn keep_start(start: &mut Vec<u8>, bytes: &[u8], limit: usize) {
+    let room = limit.saturating_sub(start.len());
+    start.extend_from_slice(&bytes[..bytes.len().min(room)]);
+}
+
+/// What a command that failed is reported as: the command, how it ended and
+/// what it printed. Some programs say what went wrong on stdout, so what was
+/// kept of it is given too, when there is any.
+pub fn failure(spec: &CommandSpec, status: ExitStatus, stdout: &[u8], stderr: &[u8]) -> String {
+    let mut message = format!("{}\nProcess exited with {status}", spec.describe());
+    let stdout = String::from_utf8_lossy(stdout);
+    if !stdout.trim().is_empty() {
+        message.push_str("\nStdout:\n");
+        message.push_str(stdout.trim_end());
+    }
+    message.push_str("\nStderr:\n");
+    message.push_str(&String::from_utf8_lossy(stderr));
+    message
+}
+
 fn run_inner(
     spec: &CommandSpec,
     cancelled: impl Fn() -> bool,

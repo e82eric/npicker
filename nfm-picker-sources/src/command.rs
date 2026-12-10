@@ -59,11 +59,15 @@ pub fn start<T: Copy + Default + Send + Sync + 'static>(
         move |records, control| {
             let mut parse_error = None;
             let mut buffered = Vec::new();
+            // The start of stdout, to show if the command fails.
+            let mut said = Vec::new();
+            let limit = options.command.output_limit;
             let output = nfm_preview_command::run_streaming(
                 &options.command,
                 || control.cancelled.load(Ordering::Acquire),
                 |stream, bytes| {
                     if stream == Stream::Stdout {
+                        nfm_preview_command::keep_start(&mut said, bytes, limit);
                         if options.reverse {
                             buffered.extend_from_slice(bytes);
                             return true;
@@ -100,11 +104,11 @@ pub fn start<T: Copy + Default + Send + Sync + 'static>(
                 .code()
                 .is_some_and(|code| options.success_exit_codes.contains(&code))
             {
-                return Err(format!(
-                    "{}\nProcess exited with {}\nStderr:\n{}",
-                    options.command.describe(),
+                return Err(nfm_preview_command::failure(
+                    &options.command,
                     output.status,
-                    String::from_utf8_lossy(&output.stderr)
+                    &said,
+                    &output.stderr,
                 ));
             }
             Ok(())
@@ -167,6 +171,24 @@ mod tests {
         let error = error.lock().unwrap().clone().unwrap();
         assert!(
             error.contains("diagnostic") && error.contains("exited") && error.contains("cmd.exe")
+        );
+        // Some programs say what went wrong on stdout: that is reported too.
+        assert!(error.contains("Stdout:\npartial"), "{error}");
+        // A command that printed nothing there has no such part.
+        let sink = new_sink();
+        let error = sink.error.clone();
+        start(
+            CommandSourceOptions::new(shell("echo diagnostic 1>&2 & exit /b 1")),
+            sink,
+            StreamControl::default(),
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+        let error = error.lock().unwrap().clone().unwrap();
+        assert!(
+            error.contains("diagnostic") && !error.contains("Stdout:"),
+            "{error}"
         );
         let sink = new_sink();
         let error = sink.error.clone();
