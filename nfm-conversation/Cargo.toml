@@ -1,0 +1,11 @@
+[package]
+name = "nfm-conversation"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A conversation with an agent laid out as an NFM styled document"
+
+[dependencies]
+nfm-egui = { path = "../nfm-egui" }
+nfm-markdown = { path = "../nfm-markdown" }
+nfm-transcript = { path = "../nfm-transcript" }
