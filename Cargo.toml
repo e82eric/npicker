@@ -18,6 +18,7 @@ members = [
     "nfm-markdown",
     "nfm-transcript",
     "nfm-conversation",
+    "nfm-claude",
 ]
 resolver = "2"
 

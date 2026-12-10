@@ -1,0 +1,9 @@
+[package]
+name = "nfm-claude"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Runs Claude Code without its own window and says what it says, for a program that shows the conversation itself"
+
+[dependencies]
+nfm-transcript = { path = "../nfm-transcript" }
