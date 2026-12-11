@@ -19,6 +19,7 @@ members = [
     "nfm-transcript",
     "nfm-conversation",
     "nfm-claude",
+    "nfm-chat",
 ]
 resolver = "2"
 

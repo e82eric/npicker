@@ -1,0 +1,11 @@
+[package]
+name = "nfm-chat"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A conversation with an agent as a page: what was said, to read as any text is, and a line to type in"
+
+[dependencies]
+nfm-egui = { path = "../nfm-egui" }
+nfm-conversation = { path = "../nfm-conversation" }
+nfm-transcript = { path = "../nfm-transcript" }

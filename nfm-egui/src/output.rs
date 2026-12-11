@@ -73,6 +73,21 @@ impl OutputWriter {
             ctx.request_repaint();
         }
     }
+    /// Say whether more is coming, for a producer that stops and starts
+    /// again: the loading indicator shows while it is.
+    pub fn set_working(&self, working: bool) {
+        let ctx = {
+            let mut state = self.lock();
+            if state.finished != working {
+                return;
+            }
+            state.finished = !working;
+            state.ctx.clone()
+        };
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    }
     /// The document last published. The page reads `current`; this is for a
     /// producer's tests, to check what it published.
     pub fn document(&self) -> Option<Arc<StyledDocument>> {

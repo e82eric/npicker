@@ -1375,6 +1375,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfm-chat"
+version = "0.1.0"
+dependencies = [
+ "nfm-conversation",
+ "nfm-egui",
+ "nfm-transcript",
+]
+
+[[package]]
 name = "nfm-claude"
 version = "0.1.0"
 dependencies = [
