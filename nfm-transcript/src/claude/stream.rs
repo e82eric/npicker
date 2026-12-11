@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 /// How the session is set up, which Claude Code says first.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     /// What `--resume` takes to go on with the conversation.
     pub id: String,
@@ -30,14 +30,14 @@ pub struct Session {
 
 /// A part of a message that is still being written: which message, and
 /// which of its parts, counted from 0.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub message: String,
     pub part: usize,
 }
 
 /// What a draft is of.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Part {
     Reply,
     Thinking,
@@ -49,7 +49,7 @@ pub enum Part {
 }
 
 /// Where an agent Claude started has got to.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TaskState {
     Started,
     Working,
@@ -58,7 +58,7 @@ pub enum TaskState {
 }
 
 /// How a turn ended.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ended {
     /// False when the turn ended in an error.
     pub ok: bool,
@@ -70,7 +70,7 @@ pub struct Ended {
     pub cost_usd: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     Started(Session),
     /// A part of a message has begun to be written. `parent` is the tool

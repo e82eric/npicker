@@ -7,7 +7,7 @@ pub mod claude;
 pub use serde_json::Value;
 
 /// One thing said or done in a conversation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     /// The record's own name for it, where it has one.
     pub id: Option<String>,
@@ -19,7 +19,7 @@ pub struct Entry {
     pub kind: Kind,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// What the person typed.
     Prompt(String),

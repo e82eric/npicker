@@ -1378,7 +1378,9 @@ dependencies = [
 name = "nfm-claude"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nfm-transcript",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1533,6 +1535,7 @@ dependencies = [
 name = "nfm-transcript"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 

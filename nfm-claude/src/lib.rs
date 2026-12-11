@@ -15,8 +15,10 @@
 //! }
 //! ```
 //!
-//! Dropping the host ends Claude Code. What Claude Code itself started, such
-//! as a command left running, is not ended with it yet.
+//! Dropping the host ends Claude Code and what Claude Code itself started,
+//! such as a command it left running.
+mod tree;
+
 pub use nfm_transcript::claude::stream::{Draft, Ended, Event, Part, Session, TaskState};
 pub use nfm_transcript::{Entry, Kind, Value};
 
@@ -140,6 +142,9 @@ pub struct Host {
     said: Mutex<Option<ChildStdin>>,
     record: Record,
     next_request: AtomicU64,
+    /// Claude Code with what it started, where the system let them be
+    /// kept together: ended when the host is dropped.
+    _tree: Option<tree::Tree>,
 }
 
 /// How much of what Claude Code writes besides its events is kept, in bytes.
@@ -176,7 +181,9 @@ impl Host {
             None => None,
         };
         let record: Record = Arc::new(Mutex::new(file));
+        tree::apart(&mut command);
         let mut child = command.spawn()?;
+        let tree = tree::Tree::of(&child).ok();
         let said = child.stdin.take().expect("stdin is piped");
         let printed = child.stdout.take().expect("stdout is piped");
         let errors = child.stderr.take().expect("stderr is piped");
@@ -210,6 +217,7 @@ impl Host {
             said: Mutex::new(Some(said)),
             record,
             next_request: AtomicU64::new(1),
+            _tree: tree,
         };
         Ok((host, heard))
     }
@@ -266,6 +274,40 @@ impl Drop for Host {
     }
 }
 
+/// The file Claude Code keeps session `id` in, which it started in `cwd`:
+/// what `nfm_transcript::claude::session` reads. In the folder Claude Code
+/// names after `cwd`, or failing that whichever of its folders has it.
+pub fn session_file(cwd: &std::path::Path, id: &str) -> Option<PathBuf> {
+    let root = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(root) => PathBuf::from(root),
+        None => {
+            PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?)
+                .join(".claude")
+        }
+    }
+    .join("projects");
+    let file = format!("{id}.jsonl");
+    let named = root
+        .join(project_folder(&cwd.to_string_lossy()))
+        .join(&file);
+    if named.is_file() {
+        return Some(named);
+    }
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|folder| folder.path().join(&file))
+        .find(|path| path.is_file())
+}
+
+/// What Claude Code calls the folder of the sessions started in `cwd`: the
+/// path with a dash for all that is not a letter or a digit.
+fn project_folder(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 /// Reads what Claude Code prints until it ends, and says how it ended.
 fn hear(
     printed: impl std::io::Read,
@@ -301,6 +343,12 @@ fn hear(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sessions_folder_is_named_after_where_it_started() {
+        assert_eq!(project_folder("E:\\src\\nterm"), "E--src-nterm");
+        assert_eq!(project_folder("/home/me/my.app"), "-home-me-my-app");
+    }
 
     #[test]
     fn claude_is_started_to_speak_in_lines_and_ask_before_its_tools() {
