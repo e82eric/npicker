@@ -56,6 +56,16 @@ physical rows. Hosts must supply correct wrap information to obtain this behavio
 The cursor scroll margin defaults to two rows above and below, reduced for
 short viewports. A margin of zero disables it. `zz` centers the cursor.
 
+### Rows that hang under their line
+
+A styled document's line can ask to break between words and to start its
+later rows with a hang (`LineFormat`), as markdown does for list items and
+quotes. The hang is drawn but is not text: the row's text starts past it, so
+word motions and searches run from the end of one row to the text of the next,
+and what is copied is the line as it was written. The cursor can rest on a
+hang's cells, as it can on the blank cells after a row's text. A row that
+breaks between words keeps a cell for the space it ends with.
+
 ## Selecting and yanking
 
 | Keys | Action |
