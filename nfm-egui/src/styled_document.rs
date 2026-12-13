@@ -68,6 +68,27 @@ pub struct LineFormat {
     /// `DocumentBuilder::push_markup` counts them. Copying whole lines
     /// copies their markup, not what is drawn for it.
     pub markup: Option<Range<usize>>,
+    /// The panes the line is laid out in, where it is not all of them: one
+    /// that is not takes no rows. A document can so hold two forms of the
+    /// same thing, such as a table for a pane wide enough and its rows one
+    /// under another for a narrower one.
+    pub only: Option<Only>,
+}
+/// The panes a line is laid out in, by their width in cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    /// Panes at least this wide.
+    From(usize),
+    /// Panes narrower than this.
+    Under(usize),
+}
+impl Only {
+    fn shown(self, columns: usize) -> bool {
+        match self {
+            Only::From(least) => columns >= least,
+            Only::Under(most) => columns < most,
+        }
+    }
 }
 /// The start of a line's rows after its first, and how the line wraps.
 #[derive(PartialEq)]
@@ -93,6 +114,9 @@ pub struct DocumentBuilder {
     markup: String,
     /// Each line's bytes of `markup`. Only as long as the last line with any.
     line_markups: Vec<Option<Range<usize>>>,
+    /// The panes each line is laid out in. Only as long as the last line
+    /// that is not laid out in all of them.
+    line_only: Vec<Option<Only>>,
     line_start: usize,
     source_origin: usize,
 }
@@ -109,6 +133,7 @@ impl Default for DocumentBuilder {
             hangs: Vec::new(),
             markup: String::new(),
             line_markups: Vec::new(),
+            line_only: Vec::new(),
             line_start: 0,
             source_origin: 0,
         }
@@ -192,6 +217,10 @@ impl DocumentBuilder {
             let end = markup.end.min(self.markup.len());
             self.line_markups.resize(line, None);
             self.line_markups.push(Some(markup.start.min(end)..end));
+        }
+        if format.only.is_some() {
+            self.line_only.resize(line, None);
+            self.line_only.push(format.only);
         }
         Ok(())
     }
@@ -307,6 +336,7 @@ impl DocumentBuilder {
             hangs: self.hangs,
             markup: self.markup,
             line_markups: self.line_markups,
+            line_only: self.line_only,
             source_origin: self.source_origin,
         })
     }
@@ -332,6 +362,8 @@ pub struct StyledDocument {
     /// See `DocumentBuilder::push_markup`.
     markup: String,
     line_markups: Vec<Option<Range<usize>>>,
+    /// See `DocumentBuilder::line_only`.
+    line_only: Vec<Option<Only>>,
     source_origin: usize,
 }
 impl StyledDocument {
@@ -462,6 +494,12 @@ impl StyledDocument {
                 return Err("preview cancelled".into());
             }
             line_rows.push(rows.len());
+            // A line for panes of another width takes no rows.
+            if let Some(Some(only)) = self.line_only.get(line) {
+                if !only.shown(columns) {
+                    continue;
+                }
+            }
             let text = self.text(range.clone());
             let mut start = range.start;
             let mut width = 0;
@@ -667,6 +705,11 @@ impl DocumentLayout {
         let mut pieces: Vec<String> = Vec::new();
         let mut run: Option<Range<usize>> = None;
         for line in lines {
+            // A line that is not laid out at this width is not copied.
+            let rows = document.line_only.get(line).copied().flatten();
+            if rows.is_some_and(|only| !only.shown(self.columns)) {
+                continue;
+            }
             match (markup(line), &mut run) {
                 (Some(range), Some(run)) => {
                     run.start = run.start.min(range.start);
@@ -705,6 +748,13 @@ impl DocumentLayout {
             .get(position.line + 1)
             .copied()
             .unwrap_or(self.rows.len());
+        // A line that is not laid out at this width is where the next is.
+        if first == end {
+            return (first < self.rows.len()).then_some(CellPosition {
+                x: 0,
+                y: first as u64,
+            });
+        }
         let y = first
             + self.rows[first..end]
                 .partition_point(|r| r.start <= absolute)
@@ -810,10 +860,9 @@ impl DocumentLayout {
         let last = first.saturating_add(count).min(self.rows.len()).max(first);
         let starts = (first..last)
             .map(|y| {
-                self.line_rows
-                    .binary_search(&y)
-                    .ok()
-                    .map(|line| line as u64)
+                // Of the lines that start here, the one laid out: the last.
+                let line = self.line_rows.partition_point(|first| *first <= y);
+                (line > 0 && self.line_rows[line - 1] == y).then(|| line as u64 - 1)
             })
             .collect();
         Preview::Grid {

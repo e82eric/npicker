@@ -3,7 +3,8 @@
 //! and quick select work on them.
 use nfm_egui::egui::Color32;
 use nfm_egui::styled_document::{
-    ColumnStyleRun, DocumentBuilder, DocumentRange, LineFormat, Position, Style, StyledDocument,
+    ColumnStyleRun, DocumentBuilder, DocumentRange, LineFormat, Only, Position, Style,
+    StyledDocument,
 };
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -1104,8 +1105,10 @@ impl<'a> Markdown<'a> {
         }
     }
 
-    /// Cells padded to their column's widest, between bars, each column
-    /// aligned as the table says.
+    /// A table in two forms, of which a pane shows the one for its width.
+    /// Where it fits, cells padded to their column's widest, between bars,
+    /// each column aligned as the table says. In a narrower pane the rows
+    /// one under another: see `stacked_rows`.
     fn table_lines(&mut self, table: Table) {
         let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
         let widths: Vec<usize> = (0..columns)
@@ -1121,9 +1124,21 @@ impl<'a> Markdown<'a> {
             .collect();
         let bar = self.marker_style();
         let plain = self.style();
+        // The cells the table takes as a grid, with what its lines start with.
+        let indent: usize = self
+            .indent()
+            .iter()
+            .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+            .sum();
+        let wide = indent + widths.iter().sum::<usize>() + 3 * columns.saturating_sub(1);
+        // Rows one under another need a head to name their cells by and a
+        // second column to name.
+        let stacks = columns > 1 && table.head_rows > 0 && table.rows.len() > table.head_rows;
         for (index, row) in table.rows.iter().enumerate() {
             self.from(table.sources.get(index).cloned());
             self.begin_line();
+            // The gap before the table is there in either form.
+            self.out.format.only = stacks.then_some(Only::From(wide));
             // A row keeps its columns, so it breaks where the pane ends.
             self.out.set_word_wrap(false);
             for (column, width) in widths.iter().enumerate() {
@@ -1162,6 +1177,73 @@ impl<'a> Markdown<'a> {
                 self.out.set_word_wrap(false);
                 let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
                 self.out.push(&rule.join("─┼─"), bar);
+                self.out.end_line();
+            }
+        }
+        if stacks {
+            self.out.format.only = Some(Only::Under(wide));
+            self.stacked_rows(&table);
+        }
+        self.out.format.only = None;
+    }
+
+    /// The rows of a table too wide for the pane, one under another: a
+    /// row's first cell, then each of its others on a line of its own after
+    /// what the head names its column. The lines break between words.
+    fn stacked_rows(&mut self, table: &Table) {
+        let label = self.marker_style();
+        let plain = self.style();
+        let head = &table.rows[table.head_rows - 1];
+        for (index, row) in table.rows.iter().enumerate().skip(table.head_rows) {
+            let first = index == table.head_rows;
+            if !first {
+                // A gap between one row and the next.
+                self.from(None);
+                self.begin_line();
+                self.out.end_line();
+            }
+            // The first row is copied with the head, which no line here is.
+            let source = table.sources.get(index).cloned().map(|source| {
+                let head = table.sources.first().filter(|_| first);
+                head.map_or(source.start, |head| head.start)..source.end
+            });
+            self.from(source);
+            let mut cells = row.iter();
+            if let Some(cell) = cells.next().filter(|cell| cell_width(cell) > 0) {
+                self.begin_line();
+                for (text, style) in cell {
+                    let style = Style {
+                        flags: style.flags | BOLD,
+                        ..*style
+                    };
+                    self.out.push(text, style);
+                }
+                self.out.end_line();
+            }
+            for (column, cell) in row.iter().enumerate().skip(1) {
+                if cell_width(cell) == 0 {
+                    continue;
+                }
+                self.begin_line();
+                // What goes on from a cell is further in than what names it.
+                let mut hang = self.indent();
+                hang.push(("    ".into(), plain));
+                self.out.set_hang(hang);
+                self.out.push("  ", plain);
+                let named = head.get(column).filter(|name| cell_width(name) > 0);
+                if let Some(name) = named {
+                    for (text, style) in name {
+                        let style = Style {
+                            foreground: label.foreground,
+                            ..*style
+                        };
+                        self.out.push(text, style);
+                    }
+                    self.out.push(": ", label);
+                }
+                for (text, style) in cell {
+                    self.out.push(text, *style);
+                }
                 self.out.end_line();
             }
         }
@@ -1218,10 +1300,12 @@ mod tests {
     #[test]
     fn quotes_and_tables_are_drawn() {
         assert_eq!(lines("> quoted\n> more"), ["│ quoted more", ""]);
-        assert_eq!(
-            lines("| a | bee |\n|---|---|\n| cc | d |"),
-            ["a  │ bee", "───┼────", "cc │ d", ""]
-        );
+        // In a pane wide enough for it, a table is a grid.
+        let grid: Vec<String> = laid_out("| a | bee |\n|---|---|\n| cc | d |", 40)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(grid, ["a  │ bee", "───┼────", "cc │ d", ""]);
     }
 
     #[test]
@@ -1375,14 +1459,14 @@ mod tests {
     fn table_cells_keep_their_styles_and_columns_their_alignment() {
         let theme = Theme::default();
         let writer = written("| name | n | mid |\n|:--|--:|:-:|\n| `a` | 1 | x |\n| bb | 22 | yyy |");
+        // The grid; the rows one under another, for a narrower pane, follow.
         assert_eq!(
-            writer.texts(),
+            writer.texts()[..4],
             [
                 "name │  n │ mid",
                 "─────┼────┼────",
                 "a    │  1 │  x",
                 "bb   │ 22 │ yyy",
-                ""
             ]
         );
         let head = &writer.rows[0][0];
@@ -1590,8 +1674,15 @@ mod tests {
         assert_eq!(copied_lines(table, 40, 0, 3), format!("{table}\n"));
         assert_eq!(copied_lines(table, 40, 1, 1), "|:--|--:|\n");
         assert_eq!(copied_lines(table, 40, 2, 2), "| `a` | 1 |\n");
-        // A table too wide for the pane is still its own rows.
-        assert_eq!(copied_lines(table, 6, 0, 1), "| name | n |\n");
+        // In a pane too narrow for it the rows are one under another: a,
+        // n: 1, a gap, bb, n: 22. Each is still the row it was written as,
+        // and the first comes with the head.
+        assert_eq!(copied_lines(table, 6, 3, 4), "| bb | 22 |\n");
+        assert_eq!(
+            copied_lines(table, 6, 0, 1),
+            "| name | n |\n|:--|--:|\n| `a` | 1 |\n"
+        );
+        assert_eq!(copied_lines(table, 6, 0, 4), format!("{table}\n"));
 
         let code = "```rust\nlet a = 1;\n\nlet b = 2;\n```\n\nafter";
         assert_eq!(copied_lines(code, 40, 0, 0), "```rust\n");
@@ -1619,5 +1710,43 @@ mod tests {
             copied(writer, 40, 0, 5, None),
             "You\na *question*\nClaude\n- an\n- answer\n"
         );
+    }
+
+    #[test]
+    fn a_table_too_wide_for_the_pane_is_its_rows_one_under_another() {
+        let table = "| | first way | second |\n|--|--|--|\n| How | one two three four five | `x` |\n| Size | | big |";
+        let text = |columns| laid_out(table, columns);
+        // The grid is 39 cells wide, and a pane that wide shows it.
+        assert_eq!(
+            text(39),
+            [
+                row(0, &format!("     │ first way{} │ second", " ".repeat(14))),
+                row(0, &format!("─────┼─{}─┼───────", "─".repeat(23))),
+                row(0, "How  │ one two three four five │ x"),
+                row(0, &format!("Size │ {} │ big", " ".repeat(23))),
+                row(0, ""),
+            ]
+        );
+        // One narrower shows each row's first cell, then its others after
+        // what the head names them, in lines that break between words. A
+        // cell with nothing in it is left out.
+        assert_eq!(
+            text(24),
+            [
+                row(0, "How"),
+                row(0, "  first way: one two"),
+                row(4, "three four five"),
+                row(0, "  second: x"),
+                row(0, ""),
+                row(0, "Size"),
+                row(0, "  second: big"),
+                row(0, ""),
+            ]
+        );
+        assert_eq!(text(38).len(), 7);
+        // A table with one column, or with no rows under its head, has
+        // nothing to put under another.
+        assert_eq!(lines("| a |\n|--|\n| b |"), ["a", "─", "b", ""]);
+        assert_eq!(lines("| a | b |\n|--|--|"), ["a │ b", "──┼──", ""]);
     }
 }
