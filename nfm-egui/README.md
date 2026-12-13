@@ -333,6 +333,21 @@ key does from the palette.
 `set_keybinding_help` is
 deprecated and has no effect.
 
+A command can ask one more thing about the selected result before it is
+done, in the palette itself: what it asks with is a page on top of the list,
+and Escape comes back to the list as it was left.
+`PickerAction::Menu(index)` opens the `PickerMenu { title, commands }` at that
+index among `set_menus`: a list of commands like the palette's own, searched
+the same way, with its title before what is typed. Choosing one runs it as
+choosing it in the palette does, and a custom command is reported for the
+result that was selected when the menu opened, whatever is selected by then. A
+menu's command can open another menu.
+`PickerAction::Ask(index)` asks the `PickerQuestion { prompt, placeholder,
+initial }` at that index among `set_questions`: a line of text. Enter reports
+`PickerEvent::Answered { ask, text, selection }` and closes the palette.
+A key bound to either opens its page with no list beneath it, and Escape then
+goes back to the picker. Neither opens with no result selected.
+
 ## Demo and checks
 
 The separate `nfm-egui-demo` package is the example host: eframe owns its window, input and GL context. The shared `nfm-egui` crate has no eframe or winit dependency, including optional features.

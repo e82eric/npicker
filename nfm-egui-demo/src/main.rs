@@ -222,7 +222,7 @@ impl eframe::App for Demo {
                     self.status = format!("Accepted payload {}: {}", selection.item, selection.text)
                 }
                 Some(PickerEvent::Cancelled) => self.status = "Cancelled".into(),
-                Some(PickerEvent::CustomAction { .. }) | None => {}
+                Some(PickerEvent::CustomAction { .. } | PickerEvent::Answered { .. }) | None => {}
             }
             if !output.busy
                 && self.source.is_done()

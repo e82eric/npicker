@@ -199,7 +199,7 @@ impl eframe::App for Demo {
                 self.status = "Cancelled".into();
                 self.picker = None;
             }
-            Some(PickerEvent::CustomAction { .. }) | None => {}
+            Some(PickerEvent::CustomAction { .. } | PickerEvent::Answered { .. }) | None => {}
         }
     }
 }

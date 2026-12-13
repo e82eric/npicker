@@ -81,6 +81,10 @@ impl Prompt {
             focus: true,
         }
     }
+    /// The id of the area it is drawn in.
+    pub(crate) fn id(&self) -> Id {
+        self.id
+    }
     pub fn text(&self) -> &str {
         &self.text
     }
