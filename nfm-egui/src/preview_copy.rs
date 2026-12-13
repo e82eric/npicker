@@ -929,10 +929,13 @@ mod yank_paint_tests {
         assert_eq!(copy.mode.cursor, CellPosition { x: 2, y: 1 });
         let output = paint(&ctx, &mut copy, &[key(Key::B)]);
         assert_eq!(copy.mode.cursor, CellPosition { x: 6, y: 0 });
-        // The hang is still drawn while copying: a bar on each row.
+        // The hang is still drawn while copying: a bar on each row, which
+        // is a line down its cell and not a character of the font.
         fn bars(shape: &egui::Shape) -> usize {
             match shape {
-                egui::Shape::Text(text) => usize::from(text.galley.text() == "│"),
+                egui::Shape::Rect(line) => {
+                    usize::from(line.rect.width() < 2.0 && line.rect.height() > 4.0)
+                }
                 egui::Shape::Vec(shapes) => shapes.iter().map(bars).sum(),
                 _ => 0,
             }

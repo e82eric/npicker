@@ -443,6 +443,14 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
                         (cell.foreground, cell.background)
                     };
                     if !cell.invisible {
+                        // A line of a frame is drawn across its whole cell, so
+                        // it meets the lines of the cells around it: a font's
+                        // own stops short of a row's height.
+                        if let Some(arms) = frame_arms(&cell.text) {
+                            let color = if cell.faint { fg.gamma_multiply(0.6) } else { fg };
+                            paint_frame(&painter, cell_rect, arms, color);
+                            continue;
+                        }
                         let mut format = egui::TextFormat {
                             font_id: if cell.bold {
                                 typography.bold.clone()
@@ -485,6 +493,54 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
                 }
             }
         }
+    }
+}
+
+/// The sides of its cell a frame's character reaches from the middle: up,
+/// right, down and left. `None` for any other text, and for the heavy and
+/// double lines, which a font draws.
+fn frame_arms(text: &str) -> Option<[bool; 4]> {
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    Some(match c {
+        '─' => [false, true, false, true],
+        '│' => [true, false, true, false],
+        '┌' | '╭' => [false, true, true, false],
+        '┐' | '╮' => [false, false, true, true],
+        '└' | '╰' => [true, true, false, false],
+        '┘' | '╯' => [true, false, false, true],
+        '├' => [true, true, true, false],
+        '┤' => [true, false, true, true],
+        '┬' => [false, true, true, true],
+        '┴' => [true, true, false, true],
+        '┼' => [true, true, true, true],
+        _ => return None,
+    })
+}
+
+/// Lines a pixel wide from the middle of `cell` to the sides `arms` names.
+fn paint_frame(painter: &egui::Painter, cell: egui::Rect, arms: [bool; 4], color: Color32) {
+    let pixels = painter.ctx().pixels_per_point().max(0.01);
+    // The middle, on whole pixels so the lines are sharp and meet.
+    let left = (cell.center().x * pixels - 0.5).round() / pixels;
+    let top = (cell.center().y * pixels - 0.5).round() / pixels;
+    let (right, bottom) = (left + 1.0 / pixels, top + 1.0 / pixels);
+    let [up, east, down, west] = arms;
+    let line = |min: egui::Pos2, max: egui::Pos2| {
+        painter.rect_filled(egui::Rect::from_min_max(min, max), 0.0, color);
+    };
+    // One line down and one across, each as far as its arms go.
+    if up || down {
+        let from = if up { cell.top() } else { top };
+        let to = if down { cell.bottom() } else { bottom };
+        line(egui::pos2(left, from), egui::pos2(right, to));
+    }
+    if west || east {
+        let from = if west { cell.left() } else { left };
+        let to = if east { cell.right() } else { right };
+        line(egui::pos2(from, top), egui::pos2(to, bottom));
     }
 }
 
