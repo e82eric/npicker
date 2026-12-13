@@ -82,6 +82,11 @@ pub struct Conversation {
     prompts: Vec<Prompt>,
     /// Whether the agent spoke last, so its next message goes under the same name.
     agent_spoke: bool,
+    /// Whether a prompt was written last, so what is pasted into it, and
+    /// what is typed after that, are more of it.
+    prompt_open: bool,
+    /// The record the prompt written last is of, where it says.
+    asked: Option<String>,
     look: Look,
 }
 impl Conversation {
@@ -90,6 +95,8 @@ impl Conversation {
             out: DocumentWriter::default(),
             prompts: Vec::new(),
             agent_spoke: false,
+            prompt_open: false,
+            asked: None,
             look,
         }
     }
@@ -101,7 +108,13 @@ impl Conversation {
             return;
         }
         match &entry.kind {
+            // A record's prompt is one prompt, whatever was pasted into it.
+            Kind::Prompt(text) if self.same_record(entry) => self.prompt_more(text),
             Kind::Prompt(text) => self.prompt(text),
+            Kind::Pasted(text) => {
+                self.prompt_open &= self.same_record(entry);
+                self.pasted(text);
+            }
             Kind::Interrupted => self.action("■ Interrupted"),
             Kind::Reply(markdown) => self.reply(markdown),
             Kind::ToolCall { name, input, .. } if self.look.tools == Tools::Summaries => {
@@ -111,37 +124,100 @@ impl Conversation {
         }
     }
 
+    /// Whether `entry` is of the record the prompt written last is of, which
+    /// it then is.
+    fn same_record(&mut self, entry: &Entry) -> bool {
+        let same = self.prompt_open && entry.id.is_some() && entry.id == self.asked;
+        self.asked = entry.id.clone();
+        same
+    }
+
     /// What the person typed. Each prompt is one of `Written::prompts`.
     pub fn prompt(&mut self, prompt: &str) {
+        self.begin_prompt(prompt);
+        self.prompt_more(prompt);
+    }
+
+    /// The name over a prompt, which is found by `label`'s first line.
+    fn begin_prompt(&mut self, label_of: &str) {
         self.out.blank_line();
-        let start = self.out.line();
+        let start = Position {
+            line: self.out.line(),
+            byte: 0,
+        };
         let background = self.look.prompt_background;
-        let band = Style {
+        self.out.set_fill(background.map(|_| Style {
             background,
             ..Default::default()
-        };
-        self.out.set_fill(background.map(|_| band));
+        }));
         speaker(&mut self.out, "You", self.look.you, background);
+        self.out.set_fill(None);
+        self.prompts.push(Prompt {
+            label: label(label_of),
+            range: DocumentRange { start, end: start },
+        });
+        self.agent_spoke = false;
+        self.prompt_open = true;
+        self.prompt_grew();
+    }
+
+    /// The prompt written last ends where the document does.
+    fn prompt_grew(&mut self) {
+        if let Some(prompt) = self.prompts.last_mut() {
+            prompt.range.end = Position {
+                line: self.out.line() - 1,
+                byte: self.out.last_line_len().saturating_sub(1),
+            };
+        }
+    }
+
+    /// More of the prompt written last, typed after what was pasted into it.
+    pub fn prompt_more(&mut self, text: &str) {
+        let band = Style {
+            background: self.look.prompt_background,
+            ..Default::default()
+        };
+        self.out.set_fill(band.background.map(|_| band));
         self.out.set_word_wrap(true);
-        for text in prompt.lines() {
+        for text in text.lines() {
             self.out.line_of(text, band);
         }
         self.out.set_word_wrap(false);
         self.out.set_fill(None);
-        self.prompts.push(Prompt {
-            label: label(prompt),
-            range: DocumentRange {
-                start: Position {
-                    line: start,
-                    byte: 0,
-                },
-                end: Position {
-                    line: self.out.line() - 1,
-                    byte: self.out.last_line_len().saturating_sub(1),
-                },
+        self.prompt_grew();
+    }
+
+    /// What the person pasted into the prompt written last, or as a prompt
+    /// of its own where none was: under a faint label, on the background of
+    /// a code block, its lines as they were. They keep their columns, so
+    /// they break where the pane ends.
+    pub fn pasted(&mut self, text: &str) {
+        if !self.prompt_open {
+            self.begin_prompt("pasted");
+        }
+        let background = self.look.theme.code_background;
+        let style = Style {
+            background,
+            ..Default::default()
+        };
+        self.out.set_fill(background.map(|_| style));
+        self.out.line_of(
+            "pasted",
+            Style {
+                foreground: Some(self.look.theme.marker),
+                flags: FAINT,
+                ..style
             },
-        });
-        self.agent_spoke = false;
+        );
+        self.out.set_hang(vec![("  ".into(), style)]);
+        for line in text.lines() {
+            self.out.push("  ", style);
+            self.out.push(line, style);
+            self.out.end_line();
+        }
+        self.out.set_hang(Vec::new());
+        self.out.set_fill(None);
+        self.prompt_grew();
     }
 
     /// What the agent said, as markdown. One blank line is between it and
@@ -162,6 +238,7 @@ impl Conversation {
     }
 
     fn agent_speaks(&mut self) {
+        self.prompt_open = false;
         if !self.agent_spoke {
             self.out.blank_line();
             speaker(&mut self.out, &self.look.agent, self.look.agent_color, None);
@@ -263,6 +340,72 @@ mod tests {
 
     fn serde_json_value(json: &str) -> nfm_transcript::Value {
         json.parse().unwrap()
+    }
+
+    #[test]
+    fn what_was_pasted_is_a_block_of_the_prompt_it_was_pasted_into() {
+        let of = |id: &str, kind: Kind| Entry {
+            id: Some(id.into()),
+            ..Entry::of(kind)
+        };
+        let look = look();
+        let code = look.theme.code_background;
+        let written = render(
+            &[
+                of("u1", Kind::Prompt("what does this do?".into())),
+                of("u1", Kind::Pasted("fn a() {\n    b_long_name()\n\n}".into())),
+                of("u1", Kind::Prompt("and why".into())),
+                of("u2", Kind::Pasted("x".into())),
+                of("u2", Kind::Reply("It calls b.".into())),
+            ],
+            look,
+        );
+        // Its lines keep their columns: one too long for the pane breaks
+        // where the pane ends, and goes on under its own start.
+        assert_eq!(
+            rows(&written, 16),
+            [
+                "▍You",
+                "what does this",
+                "do?",
+                "pasted",
+                "  fn a() {",
+                "      b_long_nam",
+                // Under the start of the block, which is drawn but is not its text.
+                "e()",
+                "",
+                "  }",
+                "and why",
+                "",
+                "▍You",
+                "pasted",
+                "  x",
+                "",
+                "▍Claude",
+                "It calls b.",
+                "",
+            ]
+        );
+        // One prompt to a record, with what was pasted into it; a paste
+        // with nothing typed is a prompt of its own.
+        let found: Vec<_> = written
+            .prompts
+            .iter()
+            .map(|p| (p.label.as_str(), p.range.start.line, p.range.end.line))
+            .collect();
+        assert_eq!(found, [("what does this do?", 0, 7), ("pasted", 9, 11)]);
+        // The block is on the background of code, to the pane's edge.
+        let layout = written
+            .document
+            .layout(16, &Cancellation::never())
+            .unwrap();
+        let nfm_egui::Preview::Grid { cells, .. } = layout
+            .viewport(3, 2, &nfm_egui::Appearance::default())
+            .unwrap()
+        else {
+            panic!("a document is drawn as a grid");
+        };
+        assert!(cells.iter().all(|cell| Some(cell.background) == code));
     }
 
     #[test]

@@ -23,6 +23,10 @@ pub struct Entry {
 pub enum Kind {
     /// What the person typed.
     Prompt(String),
+    /// What the person pasted into a prompt, as it was. It is part of the
+    /// prompt of the same record: what was typed before it comes before it,
+    /// and what was typed after it after.
+    Pasted(String),
     /// The person stopped the turn under way.
     Interrupted,
     /// What the agent said, as markdown.

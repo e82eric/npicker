@@ -41,7 +41,7 @@ pub fn message(record: &Value, entries: &mut Vec<Entry>) {
                 Some(note) if note.starts_with(INTERRUPTED) => {
                     entries.push(entry(Kind::Interrupted));
                 }
-                Some(prompt) => entries.push(entry(Kind::Prompt(prompt))),
+                Some(prompt) => entries.extend(pieces(&prompt).into_iter().map(entry)),
                 None => {}
             }
             for block in blocks.iter().filter(|block| block["type"] == "tool_result") {
@@ -75,6 +75,42 @@ pub fn message(record: &Value, entries: &mut Vec<Entry>) {
         }
         _ => {}
     }
+}
+
+/// A prompt as what was typed and what was pasted into it, in order. Claude
+/// Code keeps a paste between tags that name it, such as
+/// `<pasted_content id="48aa">` and `</pasted_content id="48aa">`.
+fn pieces(prompt: &str) -> Vec<Kind> {
+    const OPEN: &str = "<pasted_content";
+    let mut pieces = Vec::new();
+    let typed = |text: &str, pieces: &mut Vec<Kind>| {
+        if !text.trim().is_empty() {
+            pieces.push(Kind::Prompt(text.trim().to_owned()));
+        }
+    };
+    let mut rest = prompt;
+    loop {
+        // Where a paste's tag starts, its text starts and ends, and what
+        // is after it starts.
+        let paste = rest.find(OPEN).and_then(|at| {
+            let start = at + rest[at..].find('>')? + 1;
+            let close = format!("</pasted_content{}>", &rest[at + OPEN.len()..start - 1]);
+            let end = start + rest[start..].find(&close)?;
+            Some((at, start, end, end + close.len()))
+        });
+        let Some((at, start, end, after)) = paste else {
+            break;
+        };
+        typed(&rest[..at], &mut pieces);
+        // Its lines keep what they start with.
+        let pasted = rest[start..end].trim_matches(['\r', '\n']);
+        if !pasted.trim().is_empty() {
+            pieces.push(Kind::Pasted(pasted.to_owned()));
+        }
+        rest = &rest[after..];
+    }
+    typed(rest, &mut pieces);
+    pieces
 }
 
 /// How Claude Code's note that the person stopped a turn starts: it goes on
@@ -206,6 +242,34 @@ mod tests {
         .join("\n");
         let kinds: Vec<Kind> = session(&text).into_iter().map(|entry| entry.kind).collect();
         assert_eq!(kinds, [Kind::Interrupted, Kind::Prompt("carry on".into())]);
+    }
+
+    #[test]
+    fn what_was_pasted_into_a_prompt_is_apart_from_what_was_typed() {
+        let record = serde_json::json!({
+            "type": "user",
+            "uuid": "u1",
+            "message": {"content": "what does this do?\n\n<pasted_content id=\"48aa\">\n    fn a() {\n        b()\n    }\n</pasted_content id=\"48aa\">\n\nand this\n<pasted_content id=\"9c\">x</pasted_content id=\"9c\">"}
+        });
+        let mut entries = Vec::new();
+        message(&record, &mut entries);
+        // Every piece is of the one record.
+        assert!(entries.iter().all(|entry| entry.id.as_deref() == Some("u1")));
+        let kinds: Vec<Kind> = entries.into_iter().map(|entry| entry.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Prompt("what does this do?".into()),
+                Kind::Pasted("    fn a() {\n        b()\n    }".into()),
+                Kind::Prompt("and this".into()),
+                Kind::Pasted("x".into()),
+            ]
+        );
+        // A tag that is only spoken of is typed like the rest.
+        assert_eq!(
+            pieces("what is a <pasted_content> tag?"),
+            [Kind::Prompt("what is a <pasted_content> tag?".into())]
+        );
     }
 
     #[test]
