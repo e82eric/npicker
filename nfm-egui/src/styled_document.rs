@@ -64,6 +64,10 @@ pub struct LineFormat {
     /// is not the line's text: it is neither searched nor copied. A pane too
     /// narrow to leave text room beside it leaves it out.
     pub hang: Vec<(String, Style)>,
+    /// The bytes of the document's markup this line was written from, as
+    /// `DocumentBuilder::push_markup` counts them. Copying whole lines
+    /// copies their markup, not what is drawn for it.
+    pub markup: Option<Range<usize>>,
 }
 /// The start of a line's rows after its first, and how the line wraps.
 #[derive(PartialEq)]
@@ -85,6 +89,10 @@ pub struct DocumentBuilder {
     /// past the end, has none. Only as long as the last line with one.
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
+    /// What the document's lines were written from; see `push_markup`.
+    markup: String,
+    /// Each line's bytes of `markup`. Only as long as the last line with any.
+    line_markups: Vec<Option<Range<usize>>>,
     line_start: usize,
     source_origin: usize,
 }
@@ -99,6 +107,8 @@ impl Default for DocumentBuilder {
             fills: Vec::new(),
             line_hangs: Vec::new(),
             hangs: Vec::new(),
+            markup: String::new(),
+            line_markups: Vec::new(),
             line_start: 0,
             source_origin: 0,
         }
@@ -132,6 +142,18 @@ impl DocumentBuilder {
     ) -> Result<(), String> {
         self.push(text, columns, wraps, styles, fill, 0)
     }
+    /// Keeps `text` as what lines are written from, such as the markdown a
+    /// page of text is laid out from, and says where it starts: a line's
+    /// `LineFormat::markup` is counted from the start of all that is kept.
+    pub fn push_markup(&mut self, text: &str) -> usize {
+        // Pieces kept one after another stay apart when copied together.
+        if !self.markup.is_empty() && !self.markup.ends_with('\n') {
+            self.markup.push('\n');
+        }
+        let start = self.markup.len();
+        self.markup.push_str(text);
+        start
+    }
     /// A whole logical line, laid out as `format` says.
     pub fn push_line(
         &mut self,
@@ -164,7 +186,14 @@ impl DocumentBuilder {
             }
             hang = self.hangs.len() as u32;
         }
-        self.push(text, columns, false, styles, format.fill, hang)
+        let line = self.lines.len();
+        self.push(text, columns, false, styles, format.fill, hang)?;
+        if let Some(markup) = &format.markup {
+            let end = markup.end.min(self.markup.len());
+            self.line_markups.resize(line, None);
+            self.line_markups.push(Some(markup.start.min(end)..end));
+        }
+        Ok(())
     }
     fn push(
         &mut self,
@@ -276,6 +305,8 @@ impl DocumentBuilder {
             fills: self.fills,
             line_hangs: self.line_hangs,
             hangs: self.hangs,
+            markup: self.markup,
+            line_markups: self.line_markups,
             source_origin: self.source_origin,
         })
     }
@@ -298,6 +329,9 @@ pub struct StyledDocument {
     /// See `DocumentBuilder::line_hangs`.
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
+    /// See `DocumentBuilder::push_markup`.
+    markup: String,
+    line_markups: Vec<Option<Range<usize>>>,
     source_origin: usize,
 }
 impl StyledDocument {
@@ -614,6 +648,45 @@ impl DocumentLayout {
     pub(crate) fn first_row(&self, requested: usize, rows: usize) -> usize {
         requested.min(self.rows.len().saturating_sub(rows))
     }
+    /// The logical line row `y` is one of.
+    fn line_of(&self, y: usize) -> usize {
+        self.line_rows
+            .partition_point(|first| *first <= y)
+            .saturating_sub(1)
+    }
+    /// What `lines` were written from, where any of them say: the markup of
+    /// lines that follow one another is copied in one piece, with what is
+    /// between theirs, and a line that says nothing is copied as it is
+    /// drawn. `None` where none of them say.
+    fn markup_text(&self, lines: std::ops::RangeInclusive<usize>) -> Option<String> {
+        let document = &self.document;
+        let markup = |line: usize| document.line_markups.get(line).cloned().flatten();
+        if !lines.clone().any(|line| markup(line).is_some()) {
+            return None;
+        }
+        let mut pieces: Vec<String> = Vec::new();
+        let mut run: Option<Range<usize>> = None;
+        for line in lines {
+            match (markup(line), &mut run) {
+                (Some(range), Some(run)) => {
+                    run.start = run.start.min(range.start);
+                    run.end = run.end.max(range.end);
+                }
+                (Some(range), None) => run = Some(range),
+                (None, _) => {
+                    if let Some(run) = run.take() {
+                        pieces.push(document.markup.get(run).unwrap_or_default().to_string());
+                    }
+                    let text = document.text(document.lines[line].clone());
+                    pieces.push(text.trim_end_matches(' ').to_string());
+                }
+            }
+        }
+        if let Some(run) = run {
+            pieces.push(document.markup.get(run).unwrap_or_default().to_string());
+        }
+        Some(pieces.join("\n"))
+    }
     /// What `row` starts with before its text.
     fn hang_cells(&self, row: &LayoutRow) -> &[(String, Style)] {
         self.document
@@ -838,6 +911,17 @@ impl CopyDocument for DocumentLayout {
             || end.x as usize >= self.columns
         {
             return Err("Invalid document selection".into());
+        }
+        if !selection.rectangle {
+            let lines = self.line_of(start.y as usize)..=self.line_of(end.y as usize);
+            if selection.linewise || lines.start() != lines.end() {
+                if let Some(mut text) = self.markup_text(lines) {
+                    if selection.linewise {
+                        text.push('\n');
+                    }
+                    return Ok(text);
+                }
+            }
         }
         let mut result = String::new();
         for y in start.y..=end.y {
@@ -1114,6 +1198,50 @@ mod tests {
                 }],
             )
             .unwrap();
+    }
+    #[test]
+    fn whole_lines_are_copied_as_their_markup_and_part_of_one_as_drawn() {
+        let mut builder = DocumentBuilder::default();
+        let markup = "- *one* two three\n- four";
+        let base = builder.push_markup(markup);
+        let line = |builder: &mut DocumentBuilder, text: &str, markup: Option<Range<usize>>| {
+            let columns: Vec<u32> = (0..text.len() as u32).collect();
+            let format = LineFormat {
+                word_wrap: true,
+                hang: vec![("  ".into(), Style::default())],
+                markup: markup.map(|markup| base + markup.start..base + markup.end),
+                ..LineFormat::default()
+            };
+            builder.push_line(text, &columns, &[], &format).unwrap();
+        };
+        line(&mut builder, "* one two three", Some(0..17));
+        line(&mut builder, "* four", Some(18..24));
+        line(&mut builder, "drawn", None);
+        // Rows at 10 wide: "* one two ", "  three", "* four", "drawn".
+        let layout = builder.finish().layout(10, &Cancellation::test()).unwrap();
+        let copy = |first: u64, last: (u32, u64), linewise: bool| {
+            layout
+                .selection_text(&CopySelection {
+                    range: crate::copy_mode::CellRange {
+                        start: CellPosition { x: 2, y: first },
+                        end: CellPosition { x: last.0, y: last.1 },
+                    },
+                    linewise,
+                    rectangle: false,
+                    trim: true,
+                })
+                .unwrap()
+        };
+        // Either row of a line is the line it was written from.
+        assert_eq!(copy(1, (2, 1), true), "- *one* two three\n");
+        assert_eq!(copy(0, (2, 2), true), format!("{markup}\n"));
+        // From one line into the next, both are whole.
+        assert_eq!(copy(1, (3, 2), false), markup);
+        // Inside one line, what is drawn: over both its rows too.
+        assert_eq!(copy(0, (4, 0), false), "one");
+        assert_eq!(copy(0, (6, 1), false), "one two three");
+        // A line that says nothing is copied as it is drawn.
+        assert_eq!(copy(2, (0, 3), true), "- four\ndrawn\n");
     }
     #[test]
     fn words_stay_whole_and_later_rows_hang_under_the_first() {

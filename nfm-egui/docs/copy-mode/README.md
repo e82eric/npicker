@@ -66,6 +66,16 @@ and what is copied is the line as it was written. The cursor can rest on a
 hang's cells, as it can on the blank cells after a row's text. A row that
 breaks between words keeps a cell for the space it ends with.
 
+### Lines written from markup
+
+A styled document's line can say which bytes of the document's markup it was
+written from (`LineFormat::markup`, counted from `DocumentBuilder::push_markup`),
+as markdown's lines do. Copying whole lines then copies that markup and not
+what is drawn for it: a linewise selection, or one that runs from one line
+into another, gives the markup of every line it touches in one piece, with
+what is between theirs. A selection inside one line, and a rectangular one,
+give the text as it is drawn. A line that says nothing is copied as drawn.
+
 ## Selecting and yanking
 
 | Keys | Action |

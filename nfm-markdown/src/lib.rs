@@ -8,6 +8,7 @@ use nfm_egui::styled_document::{
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use two_face::re_exports::syntect::easy::HighlightLines;
 use two_face::re_exports::syntect::highlighting::FontStyle;
@@ -83,6 +84,10 @@ pub struct DocumentWriter {
     blank: bool,
     /// How the lines being written are laid out.
     format: LineFormat,
+    /// Where the markup ends that the last line written from any was
+    /// written from: a line that is nothing in the markup, such as the gap
+    /// between two blocks, is there.
+    markup_end: usize,
     /// The lines ended, for tests: nfm lays documents out only for previews.
     #[cfg(test)]
     rows: Vec<Vec<(String, Style)>>,
@@ -146,6 +151,9 @@ impl DocumentWriter {
         let _ = self
             .builder
             .push_line(&text, &columns, &styles, &self.format);
+        if let Some(markup) = &self.format.markup {
+            self.markup_end = self.markup_end.max(markup.end);
+        }
         self.lines += 1;
     }
     /// Whether the lines ended from here break between words rather than
@@ -197,7 +205,11 @@ impl DocumentWriter {
     /// Lays out `markdown` from the start of a line.
     pub fn markdown(&mut self, markdown: &str, theme: &Theme) {
         self.finish_line();
-        Markdown::new(self, theme).render(markdown);
+        // Whole lines are copied as the markdown they were written from.
+        let base = self.builder.push_markup(markdown);
+        self.markup_end = base;
+        Markdown::new(self, theme, markdown, base).render();
+        self.format.markup = None;
     }
     pub fn finish(mut self) -> Arc<StyledDocument> {
         self.finish_line();
@@ -284,6 +296,23 @@ struct Markdown<'a> {
     metadata: bool,
     /// Inside a definition list's term.
     term: bool,
+    /// The markdown being laid out, and where it starts in the document's
+    /// markup.
+    source: &'a str,
+    base: usize,
+    /// The bytes of `source` the event being handled is.
+    at: Range<usize>,
+    /// The bytes of `source` the line being written is from, so far. With
+    /// none, the line is nothing in the markdown, as a gap is.
+    span: Option<Range<usize>>,
+}
+/// What an event is to the line being written.
+enum Mark {
+    /// Part of it.
+    Extend,
+    /// The start of a block: its lines are from here.
+    Begin(Option<Range<usize>>),
+    Keep,
 }
 #[derive(Default)]
 struct Table {
@@ -291,6 +320,31 @@ struct Table {
     /// Rows of cells of styled text.
     rows: Vec<Vec<Vec<(String, Style)>>>,
     head_rows: usize,
+    /// The bytes of the markdown each row is.
+    sources: Vec<Range<usize>>,
+}
+
+/// The whole lines of `source` that `range` is in, without the break that
+/// ends the last.
+fn whole_lines(source: &str, range: Range<usize>) -> Range<usize> {
+    let bytes = source.as_bytes();
+    let mut end = range.end.min(source.len());
+    let start = range.start.min(end);
+    while end > start && matches!(bytes[end - 1], b'\n' | b'\r') {
+        end -= 1;
+    }
+    let start = bytes[..start]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let mut end = bytes[end..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(source.len(), |at| end + at);
+    if end > start && bytes[end - 1] == b'\r' {
+        end -= 1;
+    }
+    start..end
 }
 
 fn cell_width(cell: &[(String, Style)]) -> usize {
@@ -300,7 +354,7 @@ fn cell_width(cell: &[(String, Style)]) -> usize {
 }
 
 impl<'a> Markdown<'a> {
-    fn new(out: &'a mut DocumentWriter, theme: &'a Theme) -> Self {
+    fn new(out: &'a mut DocumentWriter, theme: &'a Theme, source: &'a str, base: usize) -> Self {
         Self {
             out,
             theme,
@@ -316,10 +370,90 @@ impl<'a> Markdown<'a> {
             comment: false,
             metadata: false,
             term: false,
+            source,
+            base,
+            at: 0..0,
+            span: None,
         }
     }
 
-    fn render(mut self, markdown: &str) {
+    /// Says what the line being written is written from.
+    fn sync(&mut self) {
+        let range = match &self.span {
+            Some(span) => {
+                let lines = whole_lines(self.source, span.clone());
+                self.base + lines.start..self.base + lines.end
+            }
+            None => self.out.markup_end..self.out.markup_end,
+        };
+        self.out.format.markup = Some(range);
+    }
+
+    /// The line being written is from `span`.
+    fn from(&mut self, span: Option<Range<usize>>) {
+        self.span = span;
+        self.sync();
+    }
+
+    fn mark(&self, event: &Event<'_>, range: &Range<usize>) -> Mark {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Heading { .. } => Mark::Begin(Some(range.clone())),
+                // The line an item starts on has its marker.
+                Tag::Item | Tag::FootnoteDefinition(_) | Tag::DefinitionListDefinition => {
+                    Mark::Begin(Some(range.start..range.start))
+                }
+                Tag::BlockQuote(_)
+                | Tag::CodeBlock(_)
+                | Tag::List(_)
+                | Tag::Table(_)
+                | Tag::MetadataBlock(_)
+                | Tag::HtmlBlock
+                | Tag::DefinitionList
+                | Tag::DefinitionListTitle => Mark::Begin(None),
+                Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. }
+                | Tag::Image { .. } => Mark::Extend,
+                _ => Mark::Keep,
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image => Mark::Extend,
+                _ => Mark::Keep,
+            },
+            // These say line by line what they are from.
+            Event::Text(_) if self.code_block || self.metadata => Mark::Keep,
+            Event::Rule => Mark::Keep,
+            _ => Mark::Extend,
+        }
+    }
+
+    /// The bytes of the markdown each line of `text` is, which the event
+    /// being handled is all of.
+    fn line_spans(&self, text: &str) -> Vec<Range<usize>> {
+        let at = self.at.clone();
+        let written = self.source.get(at.clone()).unwrap_or_default();
+        let lines = text.split_inclusive('\n').count();
+        if written.split_inclusive('\n').count() != lines {
+            return vec![at; lines];
+        }
+        let mut start = at.start;
+        written
+            .split_inclusive('\n')
+            .map(|line| {
+                let span = start..start + line.len();
+                start = span.end;
+                span
+            })
+            .collect()
+    }
+
+    fn render(mut self) {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
@@ -329,8 +463,24 @@ impl<'a> Markdown<'a> {
             | Options::ENABLE_DEFINITION_LIST
             | Options::ENABLE_HEADING_ATTRIBUTES
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-        for event in Parser::new_ext(markdown, options) {
+        for (event, range) in Parser::new_ext(self.source, options).into_offset_iter() {
+            let lines = self.out.lines;
+            let mark = self.mark(&event, &range);
+            self.at = range.clone();
+            if matches!(mark, Mark::Extend) {
+                let span = match self.span.take() {
+                    Some(span) => span.start.min(range.start)..span.end.max(range.end),
+                    None => range,
+                };
+                self.from(Some(span));
+            }
             self.event(event);
+            match mark {
+                Mark::Begin(span) => self.from(span),
+                // The line ended: the next is from what comes next.
+                _ if self.out.lines != lines && self.out.current.is_empty() => self.from(None),
+                _ => {}
+            }
         }
         self.out.finish_line();
         self.out.set_hang(Vec::new());
@@ -434,6 +584,10 @@ impl<'a> Markdown<'a> {
         self.out.set_word_wrap(true);
         self.out.set_fill(None);
         if std::mem::take(&mut self.gap) && self.out.lines > 0 {
+            // A gap is nothing in the markdown: it is between the lines
+            // around it.
+            let between = self.out.markup_end;
+            self.out.format.markup = Some(between..between);
             let quoted = self
                 .blocks
                 .iter()
@@ -447,6 +601,7 @@ impl<'a> Markdown<'a> {
             } else {
                 self.out.blank_line();
             }
+            self.sync();
         }
         self.out.set_hang(indent.clone());
         // The innermost list or footnote takes the marker.
@@ -522,6 +677,7 @@ impl<'a> Markdown<'a> {
             }
             Event::Rule => {
                 self.out.finish_line();
+                self.from(Some(self.at.clone()));
                 self.begin_line();
                 let style = self.marker_style();
                 self.out.rule(style);
@@ -557,7 +713,9 @@ impl<'a> Markdown<'a> {
 
     fn code_lines(&mut self, text: &str) {
         let style = self.code_style();
-        for line in text.split_inclusive('\n') {
+        let spans = self.line_spans(text);
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            self.from(spans.get(index).cloned());
             self.begin_code_line();
             let pieces = self
                 .highlighter
@@ -617,7 +775,9 @@ impl<'a> Markdown<'a> {
             flags: FAINT,
             ..self.marker_style()
         };
-        for line in text.lines() {
+        let spans = self.line_spans(text);
+        for (index, line) in text.lines().enumerate() {
+            self.from(spans.get(index).cloned().or(Some(self.at.clone())));
             self.begin_line();
             self.out.set_word_wrap(false);
             self.out.push(line, style);
@@ -712,6 +872,8 @@ impl<'a> Markdown<'a> {
                     bar: color,
                     plain: false,
                 });
+                // The title is the line the alert is named on.
+                self.from(Some(self.at.start..self.at.start));
                 self.begin_line();
                 let style = Style {
                     foreground: Some(color),
@@ -727,6 +889,8 @@ impl<'a> Markdown<'a> {
                     && !language.is_empty()
                 {
                     if !PLAIN_LANGUAGES.contains(&language.as_ref()) {
+                        // The label is the fence the code opens with.
+                        self.from(Some(self.at.start..self.at.start));
                         self.begin_line();
                         let style = Style {
                             flags: FAINT,
@@ -820,6 +984,7 @@ impl<'a> Markdown<'a> {
             Tag::TableHead | Tag::TableRow => {
                 if let Some(table) = &mut self.table {
                     table.rows.push(Vec::new());
+                    table.sources.push(self.at.clone());
                 }
             }
             Tag::TableCell => {
@@ -957,6 +1122,7 @@ impl<'a> Markdown<'a> {
         let bar = self.marker_style();
         let plain = self.style();
         for (index, row) in table.rows.iter().enumerate() {
+            self.from(table.sources.get(index).cloned());
             self.begin_line();
             // A row keeps its columns, so it breaks where the pane ends.
             self.out.set_word_wrap(false);
@@ -985,6 +1151,13 @@ impl<'a> Markdown<'a> {
             }
             self.out.end_line();
             if index + 1 == table.head_rows {
+                // The rule is the line under the head's.
+                let under = table.sources.get(index).map(|head| {
+                    let end = whole_lines(self.source, head.clone()).end;
+                    let next = self.source[end..].find('\n').map_or(end, |at| end + at + 1);
+                    next..next
+                });
+                self.from(under);
                 self.begin_line();
                 self.out.set_word_wrap(false);
                 let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
@@ -1323,5 +1496,128 @@ mod tests {
         let range = line_range(3, 10);
         assert_eq!((range.start.line, range.start.byte), (3, 0));
         assert_eq!((range.end.line, range.end.byte), (3, 9));
+    }
+
+    /// What copying rows `first..=last` of `writer`'s document gives, laid
+    /// out `columns` wide: whole lines, or from the first cell of the first
+    /// row to cell `to` of the last.
+    fn copied(writer: DocumentWriter, columns: usize, first: u64, last: u64, to: Option<u32>) -> String {
+        use nfm_egui::copy_document::CopyDocument;
+        use nfm_egui::copy_mode::{CellPosition, CellRange, CopySelection};
+        let layout = writer
+            .finish()
+            .layout(columns, &nfm_egui::Cancellation::never())
+            .unwrap();
+        layout
+            .selection_text(&CopySelection {
+                range: CellRange {
+                    start: CellPosition { x: 0, y: first },
+                    end: CellPosition { x: to.unwrap_or(0), y: last },
+                },
+                linewise: to.is_none(),
+                trim: true,
+                rectangle: false,
+            })
+            .unwrap()
+    }
+    fn copied_lines(markdown: &str, columns: usize, first: u64, last: u64) -> String {
+        let mut writer = DocumentWriter::default();
+        writer.markdown(markdown, &Theme::default());
+        copied(writer, columns, first, last, None)
+    }
+
+    #[test]
+    fn whole_lines_are_copied_as_the_markdown_they_were_written_from() {
+        let markdown = "# Title\n\nSome *text* and\nmore **text**.\n\n- one two three four\n  - inner\n- [x] done\n\n> quoted\n> words\n\nlast";
+        // Rows at 12 wide: Title, a gap, the paragraph in three, a gap, the
+        // first item in two, the inner one, the task, a gap, the quote in
+        // two, a gap, and the last line.
+        assert_eq!(
+            laid_out(markdown, 12)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            [
+                "Title",
+                "",
+                "Some text",
+                "and more",
+                "text.",
+                "",
+                "• one two",
+                "three four",
+                "  ◦ inner",
+                "[x] done",
+                // The bar of a quote runs through the gap before it.
+                "│",
+                "│ quoted",
+                "words",
+                "",
+                "last",
+                ""
+            ]
+        );
+        let copy = |first, last| copied_lines(markdown, 12, first, last);
+        assert_eq!(copy(0, 0), "# Title\n");
+        // Any row of a paragraph is the paragraph, with its emphasis.
+        assert_eq!(copy(3, 3), "Some *text* and\nmore **text**.\n");
+        // A row that hangs is its line, once, with the marker it was given.
+        assert_eq!(copy(7, 7), "- one two three four\n");
+        assert_eq!(copy(8, 9), "  - inner\n- [x] done\n");
+        assert_eq!(copy(11, 12), "> quoted\n> words\n");
+        // Lines copied together come with what is between them.
+        assert_eq!(copy(0, 4), "# Title\n\nSome *text* and\nmore **text**.\n");
+        assert_eq!(copy(0, 15), format!("{markdown}\n"));
+        // A gap alone is an empty line.
+        assert_eq!(copy(1, 1), "\n");
+    }
+
+    #[test]
+    fn part_of_a_line_is_copied_as_it_is_shown_and_lines_from_two_as_markdown() {
+        let markdown = "Some **bold** text\n\n- item";
+        let mut writer = DocumentWriter::default();
+        writer.markdown(markdown, &Theme::default());
+        assert_eq!(copied(writer, 40, 0, 0, Some(8)), "Some bold");
+        let mut writer = DocumentWriter::default();
+        writer.markdown(markdown, &Theme::default());
+        // From one line into another: both, whole.
+        assert_eq!(copied(writer, 40, 0, 2, Some(0)), "Some **bold** text\n\n- item");
+    }
+
+    #[test]
+    fn tables_code_and_alerts_are_copied_as_they_were_written() {
+        let table = "| name | n |\n|:--|--:|\n| `a` | 1 |\n| bb | 22 |";
+        assert_eq!(copied_lines(table, 40, 0, 3), format!("{table}\n"));
+        assert_eq!(copied_lines(table, 40, 1, 1), "|:--|--:|\n");
+        assert_eq!(copied_lines(table, 40, 2, 2), "| `a` | 1 |\n");
+        // A table too wide for the pane is still its own rows.
+        assert_eq!(copied_lines(table, 6, 0, 1), "| name | n |\n");
+
+        let code = "```rust\nlet a = 1;\n\nlet b = 2;\n```\n\nafter";
+        assert_eq!(copied_lines(code, 40, 0, 0), "```rust\n");
+        // Code is copied a line at a time, without its fences.
+        assert_eq!(copied_lines(code, 40, 1, 1), "let a = 1;\n");
+        assert_eq!(copied_lines(code, 40, 1, 3), "let a = 1;\n\nlet b = 2;\n");
+        assert_eq!(copied_lines(code, 40, 0, 5), format!("{code}\n"));
+
+        let alert = "> [!NOTE]\n> Take care.\n\n---\n\nTerm\n: Meaning";
+        assert_eq!(copied_lines(alert, 40, 0, 0), "> [!NOTE]\n");
+        assert_eq!(copied_lines(alert, 40, 0, 1), "> [!NOTE]\n> Take care.\n");
+        assert_eq!(copied_lines(alert, 40, 3, 3), "---\n");
+        assert_eq!(copied_lines(alert, 40, 5, 6), "Term\n: Meaning\n");
+    }
+
+    #[test]
+    fn lines_a_host_writes_are_copied_as_shown_between_the_markdown() {
+        let mut writer = DocumentWriter::default();
+        writer.line_of("You", Style::default());
+        writer.markdown("a *question*", &Theme::default());
+        writer.line_of("Claude", Style::default());
+        writer.markdown("- an\n- answer", &Theme::default());
+        // You, the question, a gap, Claude, two items, a gap.
+        assert_eq!(
+            copied(writer, 40, 0, 5, None),
+            "You\na *question*\nClaude\n- an\n- answer\n"
+        );
     }
 }
