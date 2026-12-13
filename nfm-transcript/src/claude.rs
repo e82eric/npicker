@@ -20,7 +20,10 @@ pub fn session(text: &str) -> Vec<Entry> {
 /// Adds what one record of a session says to `entries`: nothing, for a
 /// record that is no message of the conversation.
 pub fn message(record: &Value, entries: &mut Vec<Entry>) {
-    if record["isSidechain"] == true || record["isMeta"] == true {
+    // Not said by either: a subagent's in a session file, Claude Code's notes,
+    // and the summary it writes in place of a conversation grown too long.
+    let unsaid = ["isSidechain", "isMeta", "isSynthetic", "isCompactSummary"];
+    if unsaid.iter().any(|mark| record[*mark] == true) {
         return;
     }
     let entry = |kind| Entry {
@@ -33,8 +36,13 @@ pub fn message(record: &Value, entries: &mut Vec<Entry>) {
     let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
     match record["type"].as_str() {
         Some("user") => {
-            if let Some(prompt) = typed_prompt(record) {
-                entries.push(entry(Kind::Prompt(prompt)));
+            match typed_prompt(record) {
+                // Claude Code's note of it, written as if the person had.
+                Some(note) if note.starts_with(INTERRUPTED) => {
+                    entries.push(entry(Kind::Interrupted));
+                }
+                Some(prompt) => entries.push(entry(Kind::Prompt(prompt))),
+                None => {}
             }
             for block in blocks.iter().filter(|block| block["type"] == "tool_result") {
                 entries.push(entry(Kind::ToolResult {
@@ -68,6 +76,10 @@ pub fn message(record: &Value, entries: &mut Vec<Entry>) {
         _ => {}
     }
 }
+
+/// How Claude Code's note that the person stopped a turn starts: it goes on
+/// `]`, or ` for tool use]`.
+const INTERRUPTED: &str = "[Request interrupted by user";
 
 /// What a tool gave back: its text, or the text blocks of it. Pictures and
 /// the like are left out.
@@ -182,6 +194,18 @@ mod tests {
         assert_eq!(entries[0].time.as_deref(), Some("2026-11-12T05:45:25.100Z"));
         assert_eq!(entries[2].id.as_deref(), Some("a1"));
         assert!(entries.iter().all(|entry| entry.parent.is_none()));
+    }
+
+    #[test]
+    fn the_summary_of_a_conversation_grown_too_long_is_left_out() {
+        let text = [
+            r#"{"type":"user","uuid":"u1","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","uuid":"u2","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"user","uuid":"u3","message":{"content":"carry on"}}"#,
+        ]
+        .join("\n");
+        let kinds: Vec<Kind> = session(&text).into_iter().map(|entry| entry.kind).collect();
+        assert_eq!(kinds, [Kind::Interrupted, Kind::Prompt("carry on".into())]);
     }
 
     #[test]

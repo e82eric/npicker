@@ -23,6 +23,8 @@ pub struct Entry {
 pub enum Kind {
     /// What the person typed.
     Prompt(String),
+    /// The person stopped the turn under way.
+    Interrupted,
     /// What the agent said, as markdown.
     Reply(String),
     /// What the agent thought before it answered.

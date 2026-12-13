@@ -102,6 +102,7 @@ impl Conversation {
         }
         match &entry.kind {
             Kind::Prompt(text) => self.prompt(text),
+            Kind::Interrupted => self.action("■ Interrupted"),
             Kind::Reply(markdown) => self.reply(markdown),
             Kind::ToolCall { name, input, .. } if self.look.tools == Tools::Summaries => {
                 self.action(&format!("→ {}", tool_summary(name, input)));
