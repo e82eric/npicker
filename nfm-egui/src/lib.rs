@@ -34,7 +34,8 @@ pub use output::{
 pub use pages::{Outcome, PageStack};
 pub use picker::{
     CommandScope, Layout, Picker, PickerAction, PickerBinding, PickerCommand, PickerConfig,
-    PickerEvent, PickerOutput, PickerTrigger, PreviewLineNumbers, RowIcon, Selection,
+    PickerEvent, PickerMenu, PickerOutput, PickerQuestion, PickerTrigger, PreviewLineNumbers,
+    RowIcon, Selection,
     default_bindings, default_commands, results_height,
 };
 pub use placement::{Placement, Position};

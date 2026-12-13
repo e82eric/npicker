@@ -1,5 +1,5 @@
 use crate::{
-    Appearance, ItemsSource, Placement, PreviewProvider, PreviewRequest, SearchSnapshotProvider,
+    Appearance, ItemsSource, Outcome, PageStack, Placement, PreviewProvider, PreviewRequest, SearchSnapshotProvider,
     SearchSortMode,
 };
 use crate::{
@@ -46,7 +46,8 @@ pub enum PickerTrigger {
 }
 /// A picker command. Key bindings, the command palette and
 /// [`Picker::execute`] all run commands; `Custom` commands are reported to
-/// the host as [`PickerEvent::CustomAction`].
+/// the host as [`PickerEvent::CustomAction`]. `Menu` and `Ask` commands open
+/// a page of the palette that asks one more thing about the selected result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerAction {
     /// Open or close the command palette, which also lists key bindings.
@@ -78,6 +79,13 @@ pub enum PickerAction {
     /// Bind a chord to this to remove its default command.
     Unbind,
     Custom(usize),
+    /// Open the menu with this index among [`Picker::set_menus`]: a list
+    /// of commands for the selected result, as a page of the palette.
+    Menu(usize),
+    /// Ask the question with this index among [`Picker::set_questions`]:
+    /// a line of text about the selected result, as a page of the palette.
+    /// What is typed is reported as [`PickerEvent::Answered`].
+    Ask(usize),
 }
 impl PickerAction {
     /// Every built-in command, in command palette order.
@@ -118,7 +126,7 @@ impl PickerAction {
             Self::TogglePreviewWrap => "TogglePreviewWrap",
             Self::ToggleFullPane => "ToggleFullPane",
             Self::Unbind => "None",
-            Self::Custom(_) => return None,
+            Self::Custom(_) | Self::Menu(_) | Self::Ask(_) => return None,
         })
     }
     /// The built-in command (or `Unbind`) with this [`name`](Self::name).
@@ -146,7 +154,7 @@ impl PickerAction {
             Self::ToggleRelativePreviewLineNumbers => "Toggle relative line numbers",
             Self::TogglePreviewWrap => "Toggle preview line wrap",
             Self::ToggleFullPane => "Toggle full-pane picker",
-            Self::Unbind | Self::Custom(_) => return None,
+            Self::Unbind | Self::Custom(_) | Self::Menu(_) | Self::Ask(_) => return None,
         })
     }
     /// What a built-in command acts on; a host's command says for itself.
@@ -157,7 +165,9 @@ impl PickerAction {
             | Self::TogglePreview
             | Self::ToggleFullPane
             | Self::Unbind => CommandScope::Picker,
-            Self::CopySelection | Self::Custom(_) => CommandScope::Selection,
+            Self::CopySelection | Self::Custom(_) | Self::Menu(_) | Self::Ask(_) => {
+                CommandScope::Selection
+            }
             Self::TogglePreviewFocus
             | Self::QuickSelect
             | Self::CopyPreviewDocument
@@ -282,14 +292,76 @@ struct PaletteRow {
     title: String,
     action: PickerAction,
 }
-/// The open command palette: a picker over a Command/Keys table, so it
-/// searches, highlights, filters columns and completes like any structured
-/// source. `actions[i]` is the command on row `i`.
-struct CommandPalette {
-    picker: Picker<StructuredStreamingSnapshot>,
-    actions: Vec<PickerAction>,
+/// A page of the open command palette.
+enum PalettePage {
+    /// Commands to choose from: a picker over a Command/Keys table, so it
+    /// searches, highlights, filters columns and completes like any
+    /// structured source. `actions[i]` is the command on row `i`. The
+    /// palette's own list is one, and so is a menu a command opens.
+    List {
+        picker: Box<Picker<StructuredStreamingSnapshot>>,
+        actions: Vec<PickerAction>,
+    },
+    /// A line of text a command asks for: the question `ask`.
+    Text { prompt: Box<crate::Prompt>, ask: usize },
+}
+/// The open command palette: its pages, of which the one on top shows and
+/// has the keys. Escape comes back to the one beneath, and from the first
+/// to the picker.
+struct CommandPalette<T> {
+    pages: PageStack<PalettePage>,
     /// The scope it lists, as the actions list; `None` lists every command.
     scope: Option<CommandScope>,
+    /// How many of its pages are the palette's own list: one, or none when
+    /// a command's page was opened with the palette closed.
+    listed: usize,
+    /// The result the pages commands opened are about: the one selected
+    /// when the first of them opened. None while there are none.
+    selection: Option<Selection<T>>,
+}
+impl<T> CommandPalette<T> {
+    /// Take pages away as `outcome` says, and close the pickers among them.
+    /// A page left to the palette's own list is about no result.
+    fn left(&mut self, outcome: Outcome<PalettePage>) {
+        for page in self.pages.apply(outcome) {
+            if let PalettePage::List { mut picker, .. } = page {
+                picker.close();
+            }
+        }
+        if self.pages.len() <= self.listed {
+            self.selection = None;
+        }
+    }
+    /// The picker of the page on top, when that lists commands, with the
+    /// command each of its rows is.
+    #[cfg(test)]
+    fn list(&mut self) -> (&mut Picker<StructuredStreamingSnapshot>, &[PickerAction]) {
+        match self.pages.top_mut() {
+            Some(PalettePage::List { picker, actions }) => (picker, actions),
+            _ => panic!("the page on top lists no commands"),
+        }
+    }
+}
+/// A list of commands for the selected result, which a
+/// [`PickerAction::Menu`] command opens as a page of the palette. Choosing
+/// one runs it as choosing it in the palette does, for the result that was
+/// selected when the menu opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerMenu {
+    /// What the commands are for: drawn before what is typed to find one.
+    pub title: String,
+    pub commands: Vec<PickerCommand>,
+}
+/// A line of text about the selected result, which a [`PickerAction::Ask`]
+/// command asks for as a page of the palette.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerQuestion {
+    /// Drawn before the text: what the text is for.
+    pub prompt: String,
+    /// Muted text in the box while it is empty.
+    pub placeholder: String,
+    /// The text the box starts with.
+    pub initial: String,
 }
 /// Space between the palette and the edge of the picker it covers.
 const PALETTE_MARGIN: f32 = 12.0;
@@ -491,6 +563,13 @@ pub enum PickerEvent<T> {
     Accepted(Selection<T>),
     CustomAction {
         action: usize,
+        selection: Selection<T>,
+    },
+    /// What was typed for the question `ask`, a [`PickerAction::Ask`]
+    /// command's, about the result that was selected when it was asked.
+    Answered {
+        ask: usize,
+        text: String,
         selection: Selection<T>,
     },
     Cancelled,
@@ -704,7 +783,15 @@ pub struct Picker<S: ItemsSource + Send + Sync + 'static> {
     query_rect: egui::Rect,
     query_text_pos: egui::Pos2,
     dismissed_completion: Option<(String, usize)>,
-    palette: Option<Box<CommandPalette>>,
+    palette: Option<Box<CommandPalette<S::Item>>>,
+    /// The menus and the questions `Menu` and `Ask` commands open.
+    menus: Vec<PickerMenu>,
+    questions: Vec<PickerQuestion>,
+    /// The result a custom command chosen from a menu is for: the one its
+    /// menu was about, until the command is reported on the next frame.
+    held_selection: Option<Selection<S::Item>>,
+    /// What was typed for a question, to report this frame.
+    answered: Option<(usize, String, Selection<S::Item>)>,
     /// Commands from `execute`, run at the start of the next frame.
     pending_actions: Vec<PickerAction>,
     notice: String,
@@ -811,6 +898,10 @@ where
             query_text_pos: egui::Pos2::ZERO,
             dismissed_completion: None,
             palette: None,
+            menus: Vec::new(),
+            questions: Vec::new(),
+            held_selection: None,
+            answered: None,
             pending_actions: Vec::new(),
             notice: "Copied".into(),
             preview_viewport: None,
@@ -1377,19 +1468,22 @@ where
         ctx.request_repaint();
     }
 
+    /// The keys bound to `action`, as a row of the palette shows them.
+    fn keys_of(&self, action: PickerAction) -> String {
+        self.config
+            .bindings
+            .iter()
+            .filter(|binding| binding.action == action)
+            .map(PickerBinding::shortcut_label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// The palette's rows: each command, built-in ones first, then any custom
     /// one that only a binding describes; with a `scope`, only those that act
     /// on it.
     fn palette_rows(&self, scope: Option<CommandScope>) -> Vec<PaletteRow> {
-        let keys = |action: PickerAction| {
-            self.config
-                .bindings
-                .iter()
-                .filter(|binding| binding.action == action)
-                .map(PickerBinding::shortcut_label)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let keys = |action| self.keys_of(action);
         let mut rows: Vec<PaletteRow> = self
             .config
             .commands
@@ -1422,10 +1516,17 @@ where
         rows
     }
 
-    /// Open the palette on every command, or as the actions list on those of a
-    /// `scope`.
-    fn open_palette(&mut self, ctx: &Context, scope: Option<CommandScope>) {
-        let rows = self.palette_rows(scope);
+    /// A page of the palette that lists `rows`. `prompt` is drawn before
+    /// what is typed there, to say what the rows are for; `depth` is how
+    /// many pages are beneath it.
+    fn palette_list(
+        &self,
+        ctx: &Context,
+        title: &str,
+        prompt: Option<&str>,
+        rows: Vec<PaletteRow>,
+        depth: usize,
+    ) -> PalettePage {
         let source = structured_source(
             vec!["Command".into(), "Keys".into()],
             rows.iter()
@@ -1442,42 +1543,140 @@ where
                 ..binding
             })
             .collect();
-        let config = PickerConfig {
+        let mut config = PickerConfig {
             layout: Layout::QueryTop,
-            title: if scope.is_some() {
-                "Actions"
-            } else {
-                "Command palette"
-            }
-            .into(),
+            title: title.into(),
             // Every command has a row, so filtering never resizes the palette.
             result_rows: rows.len().max(1),
             bindings,
             preview_visible: false,
             ..PickerConfig::default()
         };
-        let mut picker = Picker::new(self.id.with("command-palette"), ctx, source, config);
+        if let Some(prompt) = prompt.filter(|prompt| !prompt.is_empty()) {
+            config.prompt = prompt.into();
+        }
+        // A page keeps what is typed in it while another is on top of it.
+        let id = match depth {
+            0 => self.id.with("command-palette"),
+            depth => self.id.with(("command-palette", depth)),
+        };
+        let mut picker = Picker::new(id, ctx, source, config);
         // A command is run, not copied.
         picker.set_copy_text(|_| None);
-        self.palette = Some(Box::new(CommandPalette {
-            picker,
+        PalettePage::List {
+            picker: Box::new(picker),
             actions: rows.into_iter().map(|row| row.action).collect(),
+        }
+    }
+
+    /// Open the palette on every command, or as the actions list on those of a
+    /// `scope`.
+    fn open_palette(&mut self, ctx: &Context, scope: Option<CommandScope>) {
+        let rows = self.palette_rows(scope);
+        let title = if scope.is_some() {
+            "Actions"
+        } else {
+            "Command palette"
+        };
+        let mut pages = PageStack::new();
+        pages.open(self.palette_list(ctx, title, None, rows, 0));
+        self.palette = Some(Box::new(CommandPalette {
+            pages,
             scope,
+            listed: 1,
+            selection: None,
         }));
+        self.held_selection = None;
         self.dismissed_completion = Some((self.query.clone(), self.query_cursor));
         self.suggestions.clear();
     }
 
+    /// Open what a [`PickerAction::Menu`] or [`PickerAction::Ask`] command
+    /// asks with: a page on top of the palette's, or the palette's only
+    /// page when it is closed, as it is for a key bound to the command. The
+    /// page is about the selected result, which is kept with the palette
+    /// until its answer is reported. Nothing opens with no result selected,
+    /// or for a menu or a question the host has not set.
+    fn open_asked(&mut self, ctx: &Context, action: PickerAction) {
+        let depth = self.palette.as_ref().map_or(0, |palette| palette.pages.len());
+        let page = match action {
+            PickerAction::Menu(id) => {
+                let Some(menu) = self.menus.get(id) else {
+                    return;
+                };
+                let rows = menu
+                    .commands
+                    .iter()
+                    .map(|command| PaletteRow {
+                        keys: self.keys_of(command.action),
+                        title: command.title.clone(),
+                        action: command.action,
+                    })
+                    .collect();
+                self.palette_list(ctx, &menu.title, Some(&menu.title), rows, depth)
+            }
+            PickerAction::Ask(id) => {
+                let Some(question) = self.questions.get(id) else {
+                    return;
+                };
+                let defaults = crate::PromptConfig::default();
+                let config = crate::PromptConfig {
+                    prompt: if question.prompt.is_empty() {
+                        defaults.prompt
+                    } else {
+                        question.prompt.clone()
+                    },
+                    placeholder: question.placeholder.clone(),
+                    initial_text: question.initial.clone(),
+                };
+                let prompt = crate::Prompt::new(self.id.with(("command-palette-text", depth)), config);
+                PalettePage::Text {
+                    prompt: Box::new(prompt),
+                    ask: id,
+                }
+            }
+            _ => return,
+        };
+        let kept = self
+            .palette
+            .as_ref()
+            .and_then(|palette| palette.selection.clone());
+        let Some(selection) = kept.or_else(|| self.selection()) else {
+            return;
+        };
+        self.held_selection = None;
+        match &mut self.palette {
+            Some(palette) => {
+                palette.selection = Some(selection);
+                palette.pages.apply(Outcome::Push(page));
+            }
+            None => {
+                let mut pages = PageStack::new();
+                pages.open(page);
+                self.palette = Some(Box::new(CommandPalette {
+                    pages,
+                    scope: Some(CommandScope::Selection),
+                    listed: 0,
+                    selection: Some(selection),
+                }));
+                self.dismissed_completion = Some((self.query.clone(), self.query_cursor));
+                self.suggestions.clear();
+            }
+        }
+        ctx.request_repaint();
+    }
+
     fn close_palette(&mut self) {
-        if let Some(palette) = self.palette.take() {
-            let mut picker = palette.picker;
-            picker.close();
+        if let Some(mut palette) = self.palette.take() {
+            palette.left(Outcome::Close);
             self.focus_query = true;
         }
     }
 
-    /// Show the open palette at the top of `bounds`. The chosen command runs
-    /// on the next frame, as if from [`Self::execute`].
+    /// Show the page of the open palette that is on top, at the top of
+    /// `bounds`. A command that is chosen runs on the next frame, as if from
+    /// [`Self::execute`], unless it opens a page of the palette: that one
+    /// shows in place of this one, which Escape comes back to.
     fn palette_ui(&mut self, ctx: &Context, bounds: egui::Rect, appearance: &Appearance) {
         if self.palette.is_none() {
             return;
@@ -1531,19 +1730,66 @@ where
         let mut placement = Placement::new(bounds.intersect(ctx.content_rect()));
         placement.position = crate::Position::Top;
         placement.margin = PALETTE_MARGIN;
-        let output = palette.picker.show(ctx, placement, appearance, false);
-        ctx.move_to_top(egui::LayerId::new(
-            egui::Order::Foreground,
-            palette.picker.id,
-        ));
-        let chosen = match output.event {
-            Some(PickerEvent::Accepted(selection)) => palette.actions.get(selection.index).copied(),
-            Some(PickerEvent::Cancelled) => None,
-            _ => return,
+        /// What the page on top answered.
+        enum Answer {
+            Back,
+            Chose(Option<PickerAction>),
+            Typed(usize, String),
+        }
+        let answer = match palette.pages.top_mut() {
+            Some(PalettePage::List { picker, actions }) => {
+                let output = picker.show(ctx, placement, appearance, false);
+                ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, picker.id));
+                match output.event {
+                    Some(PickerEvent::Accepted(selection)) => {
+                        Answer::Chose(actions.get(selection.index).copied())
+                    }
+                    Some(PickerEvent::Cancelled) => Answer::Back,
+                    _ => return,
+                }
+            }
+            Some(PalettePage::Text { prompt, ask }) => {
+                let output = prompt.show(ctx, placement, appearance, false);
+                ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, prompt.id()));
+                match output.event {
+                    Some(crate::PromptEvent::Submitted(text)) => Answer::Typed(*ask, text),
+                    Some(crate::PromptEvent::Cancelled) => Answer::Back,
+                    None => return,
+                }
+            }
+            None => Answer::Back,
         };
-        self.close_palette();
-        if let Some(action) = chosen {
-            self.execute(ctx, action);
+        match answer {
+            Answer::Back => {
+                palette.left(Outcome::Back);
+                if palette.pages.is_empty() {
+                    self.close_palette();
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+            Answer::Chose(Some(action @ (PickerAction::Menu(_) | PickerAction::Ask(_)))) => {
+                self.open_asked(ctx, action);
+            }
+            Answer::Chose(chosen) => {
+                // A command of a page that is about a result is run for
+                // that result, whatever is selected by then.
+                let selection = palette.selection.take();
+                self.close_palette();
+                if let Some(action) = chosen {
+                    if matches!(action, PickerAction::Custom(_)) {
+                        self.held_selection = selection;
+                    }
+                    self.execute(ctx, action);
+                }
+            }
+            Answer::Typed(ask, text) => {
+                let selection = palette.selection.take();
+                self.close_palette();
+                if let Some(selection) = selection {
+                    self.answered = Some((ask, text, selection));
+                }
+            }
         }
     }
 
@@ -1624,6 +1870,16 @@ where
     pub fn set_commands(&mut self, commands: Vec<PickerCommand>) {
         self.config.commands = resolved_commands(commands);
     }
+    /// Replace the menus [`PickerAction::Menu`] commands open, each by its
+    /// index here. One that is open keeps the commands it opened with.
+    pub fn set_menus(&mut self, menus: Vec<PickerMenu>) {
+        self.menus = menus;
+    }
+    /// Replace the questions [`PickerAction::Ask`] commands ask, each by
+    /// its index here.
+    pub fn set_questions(&mut self, questions: Vec<PickerQuestion>) {
+        self.questions = questions;
+    }
     /// Effective placement after built-in actions, for hosts that resize a native window.
     pub fn effective_position(&self, configured: crate::Position) -> crate::Position {
         self.placement_override.unwrap_or(configured)
@@ -1672,6 +1928,7 @@ where
         match action {
             Custom(id) => return Some(id),
             Unbind => {}
+            Menu(_) | Ask(_) => self.open_asked(ctx, action),
             ToggleCommandPalette | ToggleActions => {
                 let scope = (action == ToggleActions).then_some(CommandScope::Selection);
                 let open = self.palette.as_ref().map(|palette| palette.scope);
@@ -3011,6 +3268,25 @@ where
         {
             self.completion_ui(ctx, placement.bounds, appearance);
         }
+        // A command chosen from a menu is for the result its menu was about,
+        // and so is what was typed for a question.
+        if event.is_none()
+            && self.result_actions_enabled
+            && let Some(action) = custom_action
+            && let Some(selection) = self.held_selection.take()
+        {
+            event = Some(PickerEvent::CustomAction { action, selection });
+        }
+        if let Some((ask, text, selection)) = self.answered.take()
+            && event.is_none()
+            && self.result_actions_enabled
+        {
+            event = Some(PickerEvent::Answered {
+                ask,
+                text,
+                selection,
+            });
+        }
         if event.is_none()
             && self.result_actions_enabled
             && let Some(selection) = self.selection()
@@ -3039,7 +3315,9 @@ where
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         let frame_selection = match &event {
-            Some(PickerEvent::Accepted(_)) | Some(PickerEvent::CustomAction { .. }) => None,
+            Some(PickerEvent::Accepted(_))
+            | Some(PickerEvent::CustomAction { .. })
+            | Some(PickerEvent::Answered { .. }) => None,
             _ => self.selection(),
         };
         PickerOutput {
@@ -4095,16 +4373,15 @@ mod query_parity_tests {
     /// with its query.
     fn palette_matches(picker: &mut Picker<StructuredStreamingSnapshot>) -> Vec<PickerAction> {
         let palette = picker.palette.as_mut().expect("palette is open");
-        wait(&mut palette.picker);
-        palette
-            .picker
-            .displayed
+        let (list, actions) = palette.list();
+        wait(list);
+        list.displayed
             .as_ref()
             .unwrap()
             .output
             .results
             .iter()
-            .map(|result| palette.actions[result.node_index])
+            .map(|result| actions[result.node_index])
             .collect()
     }
 
@@ -4123,7 +4400,7 @@ mod query_parity_tests {
         let open = |picker: &mut Picker<_>| {
             tap(&ctx, picker, Key::Slash, Modifiers::CTRL | Modifiers::SHIFT);
             assert!(picker.keybinding_help_visible());
-            assert_eq!(picker.palette.as_ref().unwrap().picker.query(), "");
+            assert_eq!(picker.palette.as_mut().unwrap().list().0.query(), "");
         };
 
         // Fuzzy search ranks the closest command first.
@@ -4181,9 +4458,10 @@ mod query_parity_tests {
         draw(&ctx, &mut picker, vec![]);
         if !picker
             .palette
-            .as_ref()
+            .as_mut()
             .unwrap()
-            .picker
+            .list()
+            .0
             .suggestions
             .is_empty()
         {
@@ -4219,6 +4497,167 @@ mod query_parity_tests {
         assert!(!picker.keybinding_help_visible());
         assert!(!picker.is_closed());
         assert_eq!(picker.query(), "a");
+    }
+
+    /// A picker whose actions list has a command that opens a menu of two
+    /// commands, and one that asks for a name.
+    fn asking() -> (Context, Picker<StructuredStreamingSnapshot>) {
+        let (ctx, mut picker) = make();
+        wait(&mut picker);
+        let command = |action, title: &str| PickerCommand {
+            action,
+            title: title.into(),
+            scope: CommandScope::Selection,
+        };
+        picker.set_commands(vec![
+            command(PickerAction::Menu(0), "Send to"),
+            command(PickerAction::Ask(0), "Rename"),
+        ]);
+        picker.set_menus(vec![PickerMenu {
+            title: "Send to".into(),
+            commands: vec![
+                PickerCommand::custom(41, "First"),
+                PickerCommand::custom(42, "Second"),
+            ],
+        }]);
+        picker.set_questions(vec![PickerQuestion {
+            prompt: "Name:".into(),
+            placeholder: String::new(),
+            initial: "old".into(),
+        }]);
+        draw(&ctx, &mut picker, vec![]);
+        (ctx, picker)
+    }
+    /// How many pages the palette has; none while it is closed.
+    fn palette_pages(picker: &Picker<StructuredStreamingSnapshot>) -> usize {
+        picker.palette.as_ref().map_or(0, |palette| palette.pages.len())
+    }
+    /// Choose `action` among the commands the page on top lists.
+    fn choose(
+        ctx: &Context,
+        picker: &mut Picker<StructuredStreamingSnapshot>,
+        action: PickerAction,
+    ) -> Option<PickerEvent<nfm_picker_sources::structured::StructuredPickerItem>> {
+        draw(ctx, picker, vec![]);
+        let at = palette_matches(picker)
+            .iter()
+            .position(|listed| *listed == action)
+            .expect("the command is listed");
+        let mut keys = vec![key(Key::ArrowDown); at];
+        keys.push(key(Key::Enter));
+        draw(ctx, picker, keys).1
+    }
+
+    #[test]
+    fn a_menu_is_a_page_of_the_palette_and_its_command_is_for_the_result_it_opened_on() {
+        let (ctx, mut picker) = asking();
+        let selected = picker.selection().unwrap().text;
+        tap(&ctx, &mut picker, Key::Enter, Modifiers::CTRL);
+        assert_eq!(palette_pages(&picker), 1);
+        draw(&ctx, &mut picker, vec![egui::Event::Text("send".into())]);
+        // The menu opens on top of the list, and nothing is reported.
+        assert!(choose(&ctx, &mut picker, PickerAction::Menu(0)).is_none());
+        assert_eq!(palette_pages(&picker), 2);
+        draw(&ctx, &mut picker, vec![]);
+        assert_eq!(
+            palette_matches(&mut picker),
+            [PickerAction::Custom(41), PickerAction::Custom(42)]
+        );
+        // Escape comes back to the list as it was left, and the picker
+        // beneath them is not closed.
+        let (_, event) = draw(&ctx, &mut picker, vec![key(Key::Escape)]);
+        assert!(event.is_none());
+        assert_eq!(palette_pages(&picker), 1);
+        assert_eq!(picker.palette.as_mut().unwrap().list().0.query(), "send");
+        assert!(!picker.is_closed());
+        // The list opens it again. What is typed there finds its commands.
+        choose(&ctx, &mut picker, PickerAction::Menu(0));
+        assert_eq!(palette_pages(&picker), 2);
+        draw(&ctx, &mut picker, vec![egui::Event::Text("sec".into())]);
+        draw(&ctx, &mut picker, vec![]);
+        assert_eq!(palette_matches(&mut picker), [PickerAction::Custom(42)]);
+        // Another result is selected by the time one is chosen: the command
+        // is still for the one the menu opened on.
+        picker.set_query("beta");
+        wait(&mut picker);
+        assert_ne!(picker.selection().unwrap().text, selected);
+        choose(&ctx, &mut picker, PickerAction::Custom(42));
+        assert_eq!(palette_pages(&picker), 0);
+        let (_, event) = draw(&ctx, &mut picker, vec![]);
+        match event {
+            Some(PickerEvent::CustomAction { action, selection }) => {
+                assert_eq!((action, selection.text), (42, selected));
+            }
+            other => panic!("{other:?}"),
+        }
+        // A command of the list itself is for what is selected then.
+        tap(&ctx, &mut picker, Key::Enter, Modifiers::CTRL);
+        choose(&ctx, &mut picker, PickerAction::Menu(0));
+        draw(&ctx, &mut picker, vec![key(Key::Escape)]);
+        assert!(picker.palette.as_ref().unwrap().selection.is_none());
+    }
+
+    #[test]
+    fn a_question_is_a_page_of_the_palette_and_what_is_typed_is_reported_with_its_result() {
+        let (ctx, mut picker) = asking();
+        let selected = picker.selection().unwrap().text;
+        tap(&ctx, &mut picker, Key::Enter, Modifiers::CTRL);
+        assert!(choose(&ctx, &mut picker, PickerAction::Ask(0)).is_none());
+        assert_eq!(palette_pages(&picker), 2);
+        // Escape comes back to the list, and again closes the palette.
+        draw(&ctx, &mut picker, vec![]);
+        draw(&ctx, &mut picker, vec![key(Key::Escape)]);
+        assert_eq!(palette_pages(&picker), 1);
+        choose(&ctx, &mut picker, PickerAction::Ask(0));
+        draw(&ctx, &mut picker, vec![]);
+        // It starts with the text the question has, and what is typed is
+        // added to it: none of it goes to the picker's query.
+        draw(&ctx, &mut picker, vec![egui::Event::Text("er".into())]);
+        let (_, event) = draw(&ctx, &mut picker, vec![key(Key::Enter)]);
+        match event {
+            Some(PickerEvent::Answered {
+                ask,
+                text,
+                selection,
+            }) => assert_eq!((ask, text.as_str(), selection.text), (0, "older", selected)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(palette_pages(&picker), 0);
+        assert_eq!(picker.query(), "");
+        assert!(!picker.is_closed());
+    }
+
+    #[test]
+    fn a_key_opens_a_menu_alone_and_nothing_opens_with_no_result() {
+        let (ctx, mut picker) = asking();
+        picker.set_bindings(vec![PickerBinding {
+            trigger: PickerTrigger::Key(Key::K),
+            modifiers: Modifiers::CTRL,
+            action: PickerAction::Menu(0),
+            description: None,
+        }]);
+        tap(&ctx, &mut picker, Key::K, Modifiers::CTRL);
+        assert_eq!(palette_pages(&picker), 1);
+        draw(&ctx, &mut picker, vec![]);
+        assert_eq!(
+            palette_matches(&mut picker),
+            [PickerAction::Custom(41), PickerAction::Custom(42)]
+        );
+        // There is no list beneath it: Escape goes back to the picker.
+        draw(&ctx, &mut picker, vec![key(Key::Escape)]);
+        assert_eq!(palette_pages(&picker), 0);
+        assert!(!picker.is_closed());
+        // A menu the host has not set opens nothing, and nor does one
+        // asked for with no result to be about.
+        picker.execute(&ctx, PickerAction::Menu(7));
+        draw(&ctx, &mut picker, vec![]);
+        assert_eq!(palette_pages(&picker), 0);
+        picker.set_query("zzzz");
+        wait(&mut picker);
+        draw(&ctx, &mut picker, vec![]);
+        assert!(picker.selection().is_none());
+        tap(&ctx, &mut picker, Key::K, Modifiers::CTRL);
+        assert_eq!(palette_pages(&picker), 0);
     }
 
     #[test]
@@ -5591,11 +6030,11 @@ mod query_parity_tests {
             let mut panels = Vec::new();
             for filter in ["", "host action 3", "zzz"] {
                 frame(&mut picker);
-                picker.palette.as_mut().unwrap().picker.set_query(filter);
+                picker.palette.as_mut().unwrap().list().0.set_query(filter);
                 palette_matches(&mut picker);
                 frame(&mut picker);
                 let outer = frame(&mut picker);
-                let palette_id = picker.palette.as_ref().unwrap().picker.id;
+                let palette_id = picker.palette.as_mut().unwrap().list().0.id;
                 let panel = ctx.memory(|memory| memory.area_rect(palette_id)).unwrap();
                 // The palette sits at the top of the picker, inside it.
                 assert!(outer.contains_rect(panel), "{outer:?} {panel:?}");

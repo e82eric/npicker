@@ -275,7 +275,7 @@ impl View {
             match picker.show(ctx, placement, appearance, false).event {
                 Some(PickerEvent::Accepted(selection)) => Shown::Accepted(Some(chosen(selection))),
                 Some(PickerEvent::Cancelled) => Shown::Cancelled,
-                Some(PickerEvent::CustomAction { .. }) | None => Shown::Nothing,
+                Some(PickerEvent::CustomAction { .. } | PickerEvent::Answered { .. }) | None => Shown::Nothing,
             }
         }
         Ok(match self {

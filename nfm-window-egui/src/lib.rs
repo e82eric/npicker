@@ -153,7 +153,7 @@ where
                 .window(&selection.item)
                 .map(|item| WindowEvent::Selected(item.native_window)),
             Some(PickerEvent::Cancelled) => Some(WindowEvent::Cancelled),
-            Some(PickerEvent::CustomAction { .. }) | None => None,
+            Some(PickerEvent::CustomAction { .. } | PickerEvent::Answered { .. }) | None => None,
         }
     }
 }

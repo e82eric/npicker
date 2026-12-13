@@ -239,7 +239,7 @@ where
                 }
             }
             Some(PickerEvent::Cancelled) => Ok(Some(FileEvent::Cancelled)),
-            Some(PickerEvent::CustomAction { .. }) | None => Ok(None),
+            Some(PickerEvent::CustomAction { .. } | PickerEvent::Answered { .. }) | None => Ok(None),
         }
     }
     pub fn navigate(&mut self, ctx: &egui::Context, roots: Vec<String>) -> Result<(), String> {
