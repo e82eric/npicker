@@ -482,7 +482,13 @@ impl PublishedSnapshot {
 
     fn path_utf8(&self, node_index: usize, out: &mut Vec<u8>) {
         let full_len = self.path_utf8_full_len(node_index);
-        let len = full_len.saturating_sub(1);
+        // What is between names is counted after each, the entry's own
+        // too, and is not part of its path: unless its name ends with it,
+        // as a root that is `C:\` or `/` does, which is then all there.
+        let name = self.name(self.node(node_index).name_index());
+        let whole = name.len > 0
+            && self.byte_at(name.offset as usize + name.len as usize - 1) == PATH_SEPARATOR;
+        let len = if whole { full_len } else { full_len.saturating_sub(1) };
         if full_len == 0 {
             out.clear();
             out.extend_from_slice(CURRENT_DIRECTORY);
@@ -822,6 +828,21 @@ mod interning_tests {
         assert_eq!(store.add_node(root as i32, "a.txt"), 1);
         store.complete_adding();
         assert_eq!(store.snapshot().len(), 2);
+    }
+
+    #[test]
+    fn a_root_that_ends_with_a_separator_is_written_with_it() {
+        let sep = PATH_SEPARATOR as char;
+        let mut store = CompactUtf8FileStore::new();
+        // A drive, or the directory every other is in.
+        let drive = store.add_directory(-1, &format!("C:{sep}"));
+        store.add_directory(drive as i32, "src");
+        let top = store.add_directory(-1, &sep.to_string());
+        store.add_directory(top as i32, "home");
+        store.complete_adding();
+        let snapshot = store.snapshot();
+        let items: Vec<String> = (0..4).map(|index| snapshot.item(index).unwrap()).collect();
+        assert_eq!(items, [format!("C:{sep}"), format!("C:{sep}src"), sep.to_string(), format!("{sep}home")]);
     }
 
     #[test]
