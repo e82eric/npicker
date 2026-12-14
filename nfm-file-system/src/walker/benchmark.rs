@@ -324,8 +324,7 @@ fn scan_once(roots: &[PathBuf]) -> Result<(Duration, Arc<PublishedSnapshot>)> {
     let start = Instant::now();
     let _scan = start_scan(
         ScanOptions {
-            roots: roots.to_vec(),
-            max_depth: 0,
+            roots: ScanRoot::all(roots, None),
             directories_only: false,
             files_only: false,
             relative: false,
@@ -439,7 +438,7 @@ pub fn run() -> Result<()> {
     if memory {
         args.pop();
     }
-    let usage = "usage: scan_bench record FILE ROOT... | replay FILE [RUNS] | scan ROOT [RUNS] | compare BASELINE.csv CURRENT.csv [MAX_REGRESSION_PERCENT]";
+    let usage = "usage: scan_bench record FILE ROOT... | replay FILE [RUNS] | scan ROOT[;ROOT...] [RUNS] | compare BASELINE.csv CURRENT.csv [MAX_REGRESSION_PERCENT]";
     if args.len() < 2 {
         return Err(usage.into());
     }
@@ -482,10 +481,11 @@ pub fn run() -> Result<()> {
     }
     let records = match args[0].as_str() {
         "replay" => Some(load(&args[1])?),
-        "scan" if PathBuf::from(&args[1]).is_dir() => None,
+        "scan" if args[1].split(';').all(|root| PathBuf::from(root).is_dir()) => None,
         _ => return Err(usage.into()),
     };
-    let roots = [PathBuf::from(&args[1])];
+    // Several roots are scanned as one, with `;` between them.
+    let roots: Vec<PathBuf> = args[1].split(';').map(PathBuf::from).collect();
     // Fixed checksum for dataset identity, independent of production hashing.
     // Done outside timing. A checksum is not a cryptographic authenticity check.
     let mut identity = 0xcbf29ce484222325u64;

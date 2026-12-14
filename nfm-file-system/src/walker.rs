@@ -42,9 +42,43 @@ struct DirectoryEntry<'a> {
     is_dir: bool,
 }
 
+/// A directory a scan starts from, and how far below it the scan goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanRoot {
+    pub path: PathBuf,
+    /// How many levels below `path` are listed: 1 is what is in it, and 0
+    /// the root alone. `None` is all of them.
+    pub depth: Option<u32>,
+}
+
+impl ScanRoot {
+    /// Each of `paths` as a root, all to the same depth.
+    pub fn all<P: Into<PathBuf>>(
+        paths: impl IntoIterator<Item = P>,
+        depth: Option<u32>,
+    ) -> Vec<Self> {
+        let root = |path: P| Self {
+            path: path.into(),
+            depth,
+        };
+        paths.into_iter().map(root).collect()
+    }
+
+    /// The depth a signed count of levels means, where nothing or less is
+    /// all of them: what `FileSystemPickerOptions::max_depth` is.
+    pub fn levels(max_depth: i32) -> Option<u32> {
+        u32::try_from(max_depth).ok().filter(|levels| *levels > 0)
+    }
+}
+
+/// What to scan. Each path is listed once, whichever roots it is under: a
+/// root given twice is scanned once, to the greater depth, and a root inside
+/// another is listed as a root and not again where the outer scan meets it.
+/// It is scanned at least as far as the outer one would have gone. Roots are
+/// the same by their text, whatever their separators and, on Windows, their
+/// ASCII case; a link to a root is another path.
 pub struct ScanOptions {
-    pub roots: Vec<PathBuf>,
-    pub max_depth: i32,
+    pub roots: Vec<ScanRoot>,
     pub directories_only: bool,
     pub files_only: bool,
     /// Write paths relative to their root, like `fd` run from that root. The
@@ -53,14 +87,130 @@ pub struct ScanOptions {
     pub relative: bool,
 }
 
-impl ScanOptions {
-    fn effective_max_depth(&self) -> usize {
-        if self.max_depth <= 0 {
-            usize::MAX
-        } else {
-            self.max_depth as usize
+/// What a scan's workers go by: the roots as they are scanned, and how far.
+struct Walk {
+    directories_only: bool,
+    files_only: bool,
+    /// A directory's entries are read while its depth is under this. A root
+    /// that goes less far than the deepest starts that much nearer to it.
+    limit: usize,
+    /// The roots scanned, each once, in the order given, with the depth its
+    /// own directory is read at. None for one whose entries are not read.
+    roots: Vec<(PathBuf, Option<usize>)>,
+    /// The roots' keys (see `path_key`), to know one met inside another.
+    root_keys: Vec<Vec<u8>>,
+    /// The keys of the directories that are read and hold a root. Only
+    /// their entries are looked up in `root_keys`; without a root inside
+    /// another there are none.
+    holds_root: Vec<Vec<u8>>,
+}
+
+impl Walk {
+    fn new(options: &ScanOptions) -> Self {
+        // Each root once, to the greatest depth it was given.
+        let mut roots: Vec<(PathBuf, Vec<u8>, Option<u32>)> = Vec::new();
+        for root in &options.roots {
+            let key = path_key(&platform::path_bytes(&root.path));
+            match roots.iter_mut().find(|(_, other, _)| *other == key) {
+                Some((_, _, depth)) => *depth = deeper(*depth, root.depth),
+                None => roots.push((root.path.clone(), key, root.depth)),
+            }
+        }
+        // A root inside another goes as far as the outer scan would have
+        // from there, so that leaving it to its own scan loses nothing. An
+        // outer root's key is the shorter, so it has its depth first.
+        let mut by_length: Vec<usize> = (0..roots.len()).collect();
+        by_length.sort_by_key(|&index| roots[index].1.len());
+        let mut holds_root = Vec::new();
+        for (at, &inner) in by_length.iter().enumerate() {
+            for &outer in &by_length[..at] {
+                let Some(below) = levels_below(&roots[outer].1, &roots[inner].1) else {
+                    continue;
+                };
+                // What the outer scan has left where it lists the inner
+                // root, if it gets that far.
+                let left = match roots[outer].2 {
+                    None => None,
+                    Some(depth) if depth >= below => Some(depth - below),
+                    Some(_) => continue,
+                };
+                roots[inner].2 = deeper(roots[inner].2, left);
+                let parent = parent_key(&roots[inner].1).to_vec();
+                if !holds_root.contains(&parent) {
+                    holds_root.push(parent);
+                }
+            }
+        }
+        let limit = roots
+            .iter()
+            .map(|(_, _, depth)| depth.map_or(usize::MAX, |depth| depth as usize))
+            .max()
+            .unwrap_or(0);
+        Self {
+            directories_only: options.directories_only,
+            files_only: options.files_only,
+            limit,
+            root_keys: roots.iter().map(|(_, key, _)| key.clone()).collect(),
+            holds_root,
+            roots: roots
+                .into_iter()
+                .map(|(path, _, depth)| {
+                    let start = match depth {
+                        None => Some(0),
+                        Some(0) => None,
+                        Some(depth) => Some(limit - depth as usize),
+                    };
+                    (path, start)
+                })
+                .collect(),
         }
     }
+
+    /// Whether a root is among the entries of the directory `path`.
+    fn holds_root(&self, path: &[u8]) -> bool {
+        !self.holds_root.is_empty() && self.holds_root.contains(&path_key(path))
+    }
+
+    /// Whether the directory `path` is a root, and so left to its own scan.
+    fn is_root(&self, path: &[u8]) -> bool {
+        self.root_keys.contains(&path_key(path))
+    }
+}
+
+/// The greater of two depths, where none is all levels.
+fn deeper(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    Some(a?.max(b?))
+}
+
+/// What a path is known by among the roots: its text with no separator at
+/// its end and, on Windows, with one kind of separator and no ASCII case.
+fn path_key(path: &[u8]) -> Vec<u8> {
+    let mut key = path.to_vec();
+    if cfg!(windows) {
+        for byte in &mut key {
+            *byte = if *byte == b'/' { PATH_SEPARATOR } else { byte.to_ascii_lowercase() };
+        }
+    }
+    while key.last() == Some(&PATH_SEPARATOR) {
+        key.pop();
+    }
+    key
+}
+
+/// How many levels the path of key `inner` is below that of `outer`, when
+/// it is inside it.
+fn levels_below(outer: &[u8], inner: &[u8]) -> Option<u32> {
+    let rest = inner.strip_prefix(outer)?;
+    if rest.first() != Some(&PATH_SEPARATOR) {
+        return None;
+    }
+    Some(rest.iter().filter(|&&byte| byte == PATH_SEPARATOR).count() as u32)
+}
+
+/// The key of the directory that holds the path of `key`.
+fn parent_key(key: &[u8]) -> &[u8] {
+    let end = key.iter().rposition(|&byte| byte == PATH_SEPARATOR);
+    &key[..end.unwrap_or(0)]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -816,10 +966,10 @@ where
         .max(1);
     timing::write_lazy(|| {
         format!(
-        "source_start mode={} workers={worker_count} roots={} max_depth={} directories_only={} files_only={}",
+        "source_start mode={} workers={worker_count} roots={} depths={:?} directories_only={} files_only={}",
         platform::SCAN_MODE,
         options.roots.len(),
-        options.max_depth,
+        options.roots.iter().map(|root| root.depth).collect::<Vec<_>>(),
         options.directories_only,
         options.files_only
     )
@@ -829,8 +979,10 @@ where
     let writer_cancelled = Arc::clone(&cancelled);
     let writer_pending = Arc::clone(&pending);
     let directory_tx = tx.clone();
+    let walk = Arc::new(Walk::new(&options));
     let store = if options.relative {
-        CompactUtf8FileStore::with_relative_roots(options.roots.clone().into())
+        let roots: Vec<PathBuf> = walk.roots.iter().map(|(path, _)| path.clone()).collect();
+        CompactUtf8FileStore::with_relative_roots(roots.into())
     } else {
         CompactUtf8FileStore::new()
     };
@@ -853,7 +1005,7 @@ where
         )
     });
 
-    for root in &options.roots {
+    for (root, start) in &walk.roots {
         if cancelled.load(Ordering::Acquire) {
             break;
         }
@@ -868,7 +1020,7 @@ where
             &pending,
             -1,
             name,
-            Some((0, platform::path_bytes(root))),
+            start.map(|depth| (depth, platform::path_bytes(root))),
             if options.files_only {
                 EntryKind::Parent
             } else {
@@ -877,10 +1029,9 @@ where
         );
     }
 
-    let options = Arc::new(options);
     let mut workers = Vec::with_capacity(worker_count);
     for _ in 0..worker_count {
-        let worker_options = Arc::clone(&options);
+        let worker_options = Arc::clone(&walk);
         let worker_pending = Arc::clone(&pending);
         let worker_writer_tx = writer_tx.clone();
         let worker_rx = rx.clone();
@@ -1029,7 +1180,7 @@ mod scheduling_tests {
 }
 
 fn worker_loop(
-    options: Arc<ScanOptions>,
+    options: Arc<Walk>,
     pending: Arc<AtomicUsize>,
     writer_tx: Sender<WriterCommand>,
     rx: Receiver<DirectoryWork>,
@@ -1056,7 +1207,7 @@ fn worker_loop(
 }
 
 fn scan_directory(
-    options: &ScanOptions,
+    options: &Walk,
     pending: &AtomicUsize,
     writer_tx: &Sender<WriterCommand>,
     cancelled: &AtomicBool,
@@ -1066,13 +1217,18 @@ fn scan_directory(
         return;
     }
 
-    let effective_max_depth = options.effective_max_depth();
+    // A root among its entries is left to that root's own scan.
+    let holds_root = options.holds_root(&work.path);
     platform::read_directory(&work.path, cancelled, |entry| {
-        let directory = (entry.is_dir && work.depth + 1 < effective_max_depth)
-            .then(|| {
-                let name = entry.path_name.unwrap_or(entry.name.as_bytes());
-                make_child_path(&work.path, name)
-            })
+        let child = |entry: &DirectoryEntry<'_>| {
+            let name = entry.path_name.unwrap_or(entry.name.as_bytes());
+            make_child_path(&work.path, name)
+        };
+        if holds_root && entry.is_dir && options.is_root(&child(&entry)) {
+            return;
+        }
+        let directory = (entry.is_dir && work.depth + 1 < options.limit)
+            .then(|| child(&entry))
             .filter(|path| platform::should_descend(path))
             .map(|path| (work.depth + 1, path));
 
@@ -1271,8 +1427,7 @@ mod scan_tests {
         let sink = Arc::new(Sink::default());
         let scan = start_scan(
             ScanOptions {
-                roots: vec![root.to_path_buf()],
-                max_depth,
+                roots: ScanRoot::all([root], ScanRoot::levels(max_depth)),
                 directories_only,
                 files_only,
                 relative,
@@ -1410,6 +1565,111 @@ mod scan_tests {
             }
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a scan of `roots` lists, in order, each path as it is under
+    /// `base` and with `/` between its names.
+    fn listed(base: &Path, roots: Vec<ScanRoot>) -> Vec<String> {
+        let sink = Arc::new(Sink::default());
+        let options = ScanOptions {
+            roots,
+            directories_only: true,
+            files_only: false,
+            relative: false,
+        };
+        let scan = start_scan(options, Arc::clone(&sink));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !scan.is_done() {
+            assert!(std::time::Instant::now() < deadline, "scan did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let snapshot = sink.0.lock().unwrap().clone().unwrap();
+        let base = base.to_string_lossy().into_owned();
+        (0..snapshot.len())
+            .map(|index| {
+                let path = snapshot.item(index).unwrap().replace('\\', "/");
+                let under = &path[base.len()..];
+                if under.is_empty() { ".".to_owned() } else { under[1..].to_owned() }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_root_has_its_own_depth_and_a_path_under_two_roots_is_listed_once() {
+        let base = std::env::temp_dir().join(format!("nfm-scan-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for folder in ["src/nterm/crates/daemon", "src/nterm/docs", "src/swm/inner", "users/me"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let root = |under: &str, depth| ScanRoot {
+            path: if under.is_empty() { base.clone() } else { base.join(under) },
+            depth,
+        };
+        let sorted = |roots| {
+            let mut paths = listed(&base, roots);
+            paths.sort();
+            paths
+        };
+
+        // Two roots beside each other, one a level deeper than the other.
+        assert_eq!(
+            sorted(vec![root("src", Some(2)), root("users", Some(1))]),
+            ["src", "src/nterm", "src/nterm/crates", "src/nterm/docs", "src/swm", "src/swm/inner", "users", "users/me"]
+        );
+        // The roots are first, in the order given.
+        let paths = listed(&base, vec![root("users", Some(1)), root("src", Some(2))]);
+        assert_eq!(paths[..2], ["users", "src"]);
+        // No levels is the root alone, and none is all of them.
+        assert_eq!(sorted(vec![root("src/nterm", Some(0))]), ["src/nterm"]);
+        assert_eq!(
+            sorted(vec![root("src/nterm", None)]),
+            ["src/nterm", "src/nterm/crates", "src/nterm/crates/daemon", "src/nterm/docs"]
+        );
+
+        // A root inside another that the outer scan does not reach.
+        assert_eq!(
+            sorted(vec![root("", Some(1)), root("src/nterm", Some(1))]),
+            [".", "src", "src/nterm", "src/nterm/crates", "src/nterm/docs", "users"]
+        );
+        // One it does reach is listed once, as a root, with what is in it.
+        let reached = [
+            ".", "src", "src/nterm", "src/nterm/crates", "src/nterm/docs", "src/swm", "src/swm/inner", "users",
+            "users/me",
+        ];
+        assert_eq!(sorted(vec![root("", Some(3)), root("src/nterm", Some(1))]), reached);
+        // So is one the outer scan lists and goes no further than.
+        assert_eq!(
+            sorted(vec![root("", Some(2)), root("src/nterm", Some(1))]),
+            [".", "src", "src/nterm", "src/nterm/crates", "src/nterm/docs", "src/swm", "users", "users/me"]
+        );
+        // It goes as far as the outer scan would have from there.
+        let mut further = reached.to_vec();
+        further.insert(4, "src/nterm/crates/daemon");
+        assert_eq!(sorted(vec![root("", Some(4)), root("src/nterm", Some(1))]), further);
+        assert_eq!(sorted(vec![root("", None), root("src/nterm", Some(1))]), further);
+        // And further when its own depth is the greater.
+        let mut own = reached.to_vec();
+        own.retain(|path| *path != "src/swm/inner");
+        own.insert(4, "src/nterm/crates/daemon");
+        assert_eq!(sorted(vec![root("", Some(2)), root("src/nterm", Some(2))]), own);
+
+        // A root given twice is scanned once, to the greater depth, however
+        // it is spelled.
+        let mut again = root("src", Some(2));
+        again.path = PathBuf::from(format!("{}{}", again.path.display(), std::path::MAIN_SEPARATOR));
+        assert_eq!(
+            sorted(vec![root("src", Some(1)), again]),
+            ["src", "src/nterm", "src/nterm/crates", "src/nterm/docs", "src/swm", "src/swm/inner"]
+        );
+        #[cfg(windows)]
+        {
+            let spelled = base.join("src").to_string_lossy().replace('\\', "/").to_uppercase();
+            let spelled = ScanRoot { path: spelled.into(), depth: Some(1) };
+            // It is listed as the root was spelled, and once.
+            let paths: Vec<String> = sorted(vec![root("", Some(1)), spelled]).iter().map(|path| path.to_lowercase()).collect();
+            assert_eq!(paths, [".", "src", "src/nterm", "src/swm", "users"]);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[cfg(unix)]

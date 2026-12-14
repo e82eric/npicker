@@ -7,11 +7,11 @@ use nfm_egui::{
 };
 pub use nfm_file_system::FileSystemPickerOptions;
 use nfm_file_system::{
-    walker::{OwnedFileWalkerScan, PublishedSnapshot, ScanOptions, start_scan},
+    walker::{OwnedFileWalkerScan, PublishedSnapshot, ScanOptions, ScanRoot, start_scan},
     walker_search_store::FileSystemSearchStore,
 };
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -265,8 +265,7 @@ fn scan_source(
     store.publish(Arc::new(PublishedSnapshot::empty()));
     let scan = start_scan(
         ScanOptions {
-            roots: options.roots.iter().map(PathBuf::from).collect(),
-            max_depth: options.max_depth,
+            roots: ScanRoot::all(&options.roots, ScanRoot::levels(options.max_depth)),
             directories_only: options.directories_only,
             files_only: options.files_only,
             relative: false,
