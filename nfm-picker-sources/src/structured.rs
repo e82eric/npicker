@@ -2008,4 +2008,85 @@ mod completed_source_tests {
             structured_source(vec!["Name".into()], vec![vec!["a".into(), "b".into()]]).is_err()
         );
     }
+
+    /// What a search finds of a table as its rows are added, in batches,
+    /// and what one search of them all finds: each row's number, score and
+    /// what it shows, and how many were found. Later rows are wider, so the
+    /// columns widen as they come.
+    #[allow(clippy::type_complexity)]
+    fn as_added_and_at_once(
+        query: &str,
+        sort: nfm_search_core::search::SearchSortMode,
+        grouped: bool,
+    ) -> [(Vec<(usize, u32, String)>, usize); 2] {
+        use nfm_search_core::fuzzy_search_session::FuzzySearchSession;
+        use nfm_search_core::snapshot_store::SnapshotStore;
+        const ROWS: usize = 2_600;
+        let mut table = StructuredStreamingStore::new(
+            StructuredSchema::new(vec!["Name".into(), "Kind".into(), "Length".into()]).unwrap(),
+        );
+        if grouped {
+            table.set_group_titles(vec!["First".into(), "Second".into()]);
+        }
+        let store = Arc::new(SnapshotStore::new_append_only());
+        let (send, receive) = crossbeam_channel::unbounded();
+        let session = FuzzySearchSession::new_with_sort(1, store.clone(), query.to_owned(), send, sort);
+        session.start();
+        let mut found = (Vec::new(), 0);
+        for row in 0..ROWS {
+            let name = format!("item{row}{}", "x".repeat(row / 400));
+            let kind = if row % 2 == 0 { "even" } else { "odd" };
+            let length = (row * 7919 % 1000).to_string();
+            let record = csv::StringRecord::from(vec![name.as_str(), kind, length.as_str()]);
+            match row % 3 {
+                group @ 0..=1 if grouped => table.add_record_in_group(&record, group as u32).unwrap(),
+                _ => table.add_record(&record).unwrap(),
+            }
+            if (row + 1) % 700 != 0 && row + 1 != ROWS {
+                continue;
+            }
+            store.publish(table.snapshot());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let update = receive.recv_timeout(left).expect("the rows added are searched");
+                if update.searched == row + 1 {
+                    let results = update.results.into_iter();
+                    found = (results.map(|result| (result.node_index, result.score, result.path)).collect(), update.matched);
+                    break;
+                }
+            }
+        }
+        session.stop();
+        let once = nfm_search_core::search::search_with_sort(table.snapshot(), query, sort, || false).unwrap();
+        let results = once.results.into_iter();
+        [found, (results.map(|result| (result.node_index, result.score, result.path)).collect(), once.matched)]
+    }
+
+    #[test]
+    fn a_table_searched_as_it_grows_is_found_as_one_searched_whole() {
+        use nfm_search_core::search::SearchSortMode;
+        let queries = [
+            "",
+            "item1",
+            "x",
+            "even",
+            "/:Kind==even",
+            "item2 /:Kind==odd",
+            "/:Length<500",
+            "/!Descending==Length",
+            "item2 /!Descending==Length",
+            "x /:Kind==even /!Ascending==Length",
+        ];
+        for query in queries {
+            for sort in [SearchSortMode::Score, SearchSortMode::SourceOrder] {
+                for grouped in [false, true] {
+                    let [added, once] = as_added_and_at_once(query, sort, grouped);
+                    assert!(!once.0.is_empty(), "{query:?} finds nothing");
+                    assert_eq!(added.1, once.1, "how many {query:?} finds, {sort:?}, grouped {grouped}");
+                    assert_eq!(added.0, once.0, "what {query:?} finds, {sort:?}, grouped {grouped}");
+                }
+            }
+        }
+    }
 }

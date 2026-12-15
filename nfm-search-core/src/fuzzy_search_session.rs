@@ -295,8 +295,7 @@ where
             // What the source says comes first goes on doing so as more is
             // found, as for its groups.
             let plan = crate::store::search_plan(snapshot.as_ref(), &query);
-            let sorted = plan.has_custom_sort().then_some(plan.as_ref());
-            merge_cached_search(cache, &query, delta, self.sort_mode, sorted)
+            merge_cached_search(cache, &query, delta, self.sort_mode, snapshot.as_ref(), plan.as_ref())
         } else if use_extension_cache {
             let Some(output) = search_with_match_cache(
                 Arc::clone(&snapshot),
@@ -365,13 +364,21 @@ where
     }
 }
 
-fn merge_cached_search(
+fn merge_cached_search<S: ItemsSource>(
     cache: &mut SearchCache,
     query: &str,
     delta: SearchOutput,
     sort_mode: SearchSortMode,
-    sorted: Option<&(dyn crate::store::SearchPlan + '_)>,
+    snapshot: &S,
+    plan: &(dyn crate::store::SearchPlan + '_),
 ) -> SearchOutput {
+    // What a source shows for a row may change as rows are added, as a
+    // table's columns widen: a row found before is shown as it is now.
+    for result in &mut cache.results {
+        if let Some(shown) = plan.display_text(result.node_index) {
+            result.path = shown;
+        }
+    }
     cache.query = query.to_owned();
     cache.searched_len = delta.total;
     cache.matched += delta.matched;
@@ -383,26 +390,38 @@ fn merge_cached_search(
         }
     }
 
-    if let Some(plan) = sorted {
-        // In the order the source sets, which those found before and those
-        // found now each are in but not together.
-        cache.results.extend(delta.results);
-        crate::search::apply_custom_sort(&mut cache.results, plan);
-        cache.results.truncate(RESULT_LIMIT);
-    } else if query.is_empty() {
-        if cache.results.len() < RESULT_LIMIT {
-            let remaining = RESULT_LIMIT - cache.results.len();
-            cache
-                .results
-                .extend(delta.results.into_iter().take(remaining));
-        }
-    } else {
+    if !plan.fuzzy_query().is_empty() {
+        // Those a search keeps are the best of them all, or the first in
+        // the source's order, and only then put in the order the source
+        // sets: so are those found before and those found now together.
         cache.results.extend(delta.results);
         match sort_mode {
-            SearchSortMode::Score => cache.results.sort_by(compare_search_results),
+            // As a search ranks them: after the score, by how long what is
+            // searched is, which is not always what is shown.
+            SearchSortMode::Score => {
+                let mut stack = [0u8; 4096];
+                let mut heap = Vec::new();
+                cache.results.sort_by_cached_key(|result| {
+                    let length = snapshot.get_string(result.node_index, &mut stack, &mut heap).len();
+                    (std::cmp::Reverse(result.score), length, result.node_index)
+                });
+            }
             SearchSortMode::SourceOrder => cache.results.sort_by_key(|result| result.node_index),
         }
         cache.results.truncate(RESULT_LIMIT);
+        crate::search::apply_custom_sort(&mut cache.results, plan);
+    } else if plan.has_custom_sort() {
+        // Nothing to rank by: the first in the order the source sets, which
+        // those found before and those found now each are in but not
+        // together.
+        cache.results.extend(delta.results);
+        crate::search::apply_custom_sort(&mut cache.results, plan);
+        cache.results.truncate(RESULT_LIMIT);
+    } else if cache.results.len() < RESULT_LIMIT {
+        // The first in the source's order, as a search of them all leaves
+        // them, whatever of the query left some out.
+        let remaining = RESULT_LIMIT - cache.results.len();
+        cache.results.extend(delta.results.into_iter().take(remaining));
     }
 
     SearchOutput {
@@ -425,14 +444,6 @@ fn is_compatible_query_extension(previous: &str, next: &str) -> bool {
         && is_plain_fuzzy_term(next)
         && next.len() > previous.len()
         && next.starts_with(previous)
-}
-
-fn compare_search_results(left: &SearchResult, right: &SearchResult) -> std::cmp::Ordering {
-    right
-        .score
-        .cmp(&left.score)
-        .then_with(|| left.path.len().cmp(&right.path.len()))
-        .then_with(|| left.node_index.cmp(&right.node_index))
 }
 
 #[cfg(test)]

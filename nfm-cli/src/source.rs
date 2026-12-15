@@ -189,7 +189,9 @@ fn spawn_reader<S: ItemsSource + Send + Sync + 'static>(
     work: impl FnOnce(&AtomicBool, &SnapshotStore<S>, &Mutex<Option<String>>) + Send + 'static,
     repaint: Repaint,
 ) -> Feed<S> {
-    let store = Arc::new(SnapshotStore::new());
+    // Both readers only add rows, so a search goes on from the rows it has
+    // searched and not from the first of them.
+    let store = Arc::new(SnapshotStore::new_append_only());
     let error = Arc::new(Mutex::new(None));
     let cancel = Arc::new(AtomicBool::new(false));
     let (worker_store, worker_error, worker_cancel) = (store.clone(), error.clone(), cancel.clone());

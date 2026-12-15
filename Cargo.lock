@@ -1462,6 +1462,7 @@ name = "nfm-picker-sources"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "crossbeam-channel",
  "csv",
  "nfm-preview-command",
  "nfm_search_core",
