@@ -10,7 +10,7 @@ use nfm_search_core::{
     fuzzy_search_session::FuzzySearchSession,
     search::SearchSortMode,
     snapshot_store::SnapshotStore,
-    store::{PublishingStreamingItemStoreWithPayload, StreamingItemSnapshotWithPayload},
+    store::{ItemsSource, PublishingStreamingItemStoreWithPayload, StreamingItemSnapshotWithPayload},
 };
 use std::{
     sync::{
@@ -86,7 +86,7 @@ impl Engine {
             self.store.clone(),
             asked.query,
             SearchSortMode::Score,
-            move |update, _snapshot| {
+            move |update, snapshot| {
                 let rows = engine.rows.load(Ordering::Acquire);
                 let page = Page {
                     version: update.source_version,
@@ -96,7 +96,7 @@ impl Engine {
                         .take(rows)
                         .map(|result| Row {
                             index: result.node_index,
-                            text: result.path,
+                            text: snapshot.row_text(result.node_index, &update.query),
                             fields: None,
                         })
                         .collect(),

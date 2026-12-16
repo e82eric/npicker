@@ -141,11 +141,7 @@ pub struct Page {
 impl Page {
     /// The page as a source, and its rows as results in their order.
     pub fn into_rows(self) -> (Rows, Vec<SearchResult>) {
-        let results = self
-            .rows
-            .iter()
-            .map(|row| SearchResult { node_index: row.index, score: 0, path: row.text.clone() })
-            .collect();
+        let results = self.rows.iter().map(|row| SearchResult::unranked(row.index)).collect();
         let at = self.rows.iter().enumerate().map(|(at, row)| (row.index, at)).collect();
         (Rows { page: self, at }, results)
     }

@@ -75,7 +75,8 @@ mod tests {
             let output =
                 nfm_search_core::search::search(snapshot.clone(), query, || false).unwrap();
             let mut lines = vec![snapshot.header(query).unwrap()];
-            lines.extend(output.results.into_iter().map(|result| result.path));
+            let results = output.results.into_iter();
+            lines.extend(results.map(|result| snapshot.display_text(result.node_index, query).unwrap()));
             lines
         };
         // Most CPU first, then most private bytes.

@@ -145,12 +145,30 @@ mod match_bitmap_tests {
     }
 }
 
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
+/// A row a search found: which it is, and what ranks it. Nothing of what
+/// the row says is kept: that is read from the source it was found in, as
+/// [`ItemsSource::row_text`] gives it, for the rows that are shown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SearchResult {
     pub node_index: usize,
     pub score: u32,
-    pub path: String,
+    /// How many bytes of the row were searched. Of rows with one score the
+    /// shorter comes first, and this is kept so that rows found at different
+    /// times can be put in that order without reading them again. None for
+    /// a row found with nothing to rank it by.
+    pub length: u32,
+}
+
+impl SearchResult {
+    /// The length a result keeps of text `bytes` long.
+    pub fn length_of(bytes: usize) -> u32 {
+        u32::try_from(bytes).unwrap_or(u32::MAX)
+    }
+
+    /// A row found with nothing to rank it by.
+    pub fn unranked(node_index: usize) -> Self {
+        Self { node_index, score: 0, length: 0 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -553,12 +571,7 @@ where
             included.sort_unstable_by(order);
         }
         let output = SearchOutput {
-            results: materialize_indexes(
-                Arc::clone(&snapshot),
-                included.into_iter(),
-                RESULT_LIMIT,
-                plan.as_ref(),
-            ),
+            results: included.into_iter().take(RESULT_LIMIT).map(SearchResult::unranked).collect(),
             matched,
             total,
             match_bitmap: None,
@@ -635,18 +648,12 @@ where
     let sort_us = sort_start.map_or(0, timing::elapsed_us);
 
     let append_start = timing_enabled.then(Instant::now);
-    let mut path_buffer = Vec::with_capacity(512);
     let mut results: Vec<SearchResult> = candidates
         .into_iter()
-        .map(|candidate| {
-            let path = plan.display_text(candidate.node_index).unwrap_or_else(|| {
-                snapshot.get_string_lossy(candidate.node_index, &mut path_buffer)
-            });
-            SearchResult {
-                node_index: candidate.node_index,
-                score: candidate.score,
-                path,
-            }
+        .map(|candidate| SearchResult {
+            node_index: candidate.node_index,
+            score: candidate.score,
+            length: SearchResult::length_of(candidate.length),
         })
         .collect();
     apply_custom_sort(&mut results, plan.as_ref());
@@ -692,29 +699,6 @@ pub fn resolve_match_positions(query: &str, text: &str) -> Vec<usize> {
     }
     let pattern = fzf::SearchPattern::parse_for_positions(query);
     pattern.positions(text, &mut fzf::MatchScratch::default())
-}
-
-fn materialize_indexes<S, I>(
-    snapshot: Arc<S>,
-    indexes: I,
-    limit: usize,
-    plan: &(dyn SearchPlan + '_),
-) -> Vec<SearchResult>
-where
-    S: ItemsSource + Send + Sync,
-    I: Iterator<Item = usize>,
-{
-    let mut path_buffer = Vec::with_capacity(512);
-    indexes
-        .take(limit)
-        .map(|node_index| SearchResult {
-            node_index,
-            score: 0,
-            path: plan
-                .display_text(node_index)
-                .unwrap_or_else(|| snapshot.get_string_lossy(node_index, &mut path_buffer)),
-        })
-        .collect()
 }
 
 pub(crate) fn apply_custom_sort(results: &mut [SearchResult], plan: &(dyn SearchPlan + '_)) {
@@ -2799,9 +2783,9 @@ mod search_sort_tests {
     #[test]
     fn search_defers_positions_until_the_result_is_materialized() {
         let snapshot = Arc::new(FlatSnapshot::from_items([("alpha-beta", ())]));
-        let output = search(snapshot, "ab", || false).expect("search should complete");
+        let output = search(snapshot.clone(), "ab", || false).expect("search should complete");
 
-        assert_eq!(output.results[0].path, "alpha-beta");
+        assert_eq!(snapshot.row_text(output.results[0].node_index, "ab"), "alpha-beta");
         assert_eq!(resolve_match_positions("ab", "alpha-beta"), vec![0, 6]);
     }
 
@@ -2811,10 +2795,10 @@ mod search_sort_tests {
             ("plain ascii", ()),
             ("café", ()),
         ]));
-        let output = search(snapshot, "fé", || false).expect("search should complete");
+        let output = search(snapshot.clone(), "fé", || false).expect("search should complete");
 
         assert_eq!(output.matched, 1);
-        assert_eq!(output.results[0].path, "café");
+        assert_eq!(snapshot.row_text(output.results[0].node_index, "fé"), "café");
         assert_eq!(resolve_match_positions("fé", "café"), vec![2, 3]);
     }
 

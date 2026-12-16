@@ -23,10 +23,6 @@ pub trait SearchPlan: Send + Sync {
     fn has_custom_sort(&self) -> bool {
         false
     }
-
-    fn display_text(&self, _index: usize) -> Option<String> {
-        None
-    }
 }
 
 struct PlainSearchPlan {
@@ -80,6 +76,14 @@ pub trait ItemsSource {
 
     fn display_text(&self, _node_index: usize, _query: &str) -> Option<String> {
         None
+    }
+
+    /// What a row says as a line: [`ItemsSource::display_text`] where the
+    /// source lays its rows out, and otherwise the text that is searched.
+    /// A search keeps none of it, so this is how a row it found is read.
+    fn row_text(&self, node_index: usize, query: &str) -> String {
+        self.display_text(node_index, query)
+            .unwrap_or_else(|| self.get_string_lossy(node_index, &mut Vec::new()))
     }
 
     fn completions(&self, _input: &str, _cursor: usize) -> Vec<SearchCompletion> {
@@ -146,9 +150,6 @@ impl<S: ItemsSource + Sync + ?Sized> SearchPlan for GroupedPlan<'_, S> {
     }
     fn has_custom_sort(&self) -> bool {
         true
-    }
-    fn display_text(&self, index: usize) -> Option<String> {
-        self.plan.display_text(index)
     }
 }
 

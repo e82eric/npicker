@@ -70,9 +70,10 @@ impl<S: ItemsSource> Joined<S> {
         let (part, index) = self.part(row)?;
         part.snapshot.item(index)
     }
-    pub fn display_text(&self, row: usize, query: &str) -> Option<String> {
+    /// What a row says as a line, read from the source it was found in.
+    pub fn row_text(&self, row: usize, query: &str) -> Option<String> {
         let (part, index) = self.part(row)?;
-        part.snapshot.display_text(index, query)
+        Some(part.snapshot.row_text(index, query))
     }
     pub fn row_fields(&self, row: usize) -> Option<nfm_search_core::row::RowFields> {
         let (part, index) = self.part(row)?;
@@ -472,8 +473,7 @@ impl<S: ItemsSource + Send + Sync + 'static> Session<S> {
             output.total += found.output.total;
             output.results.extend(found.output.results.iter().map(|result| SearchResult {
                 node_index: row(at, result.node_index),
-                score: result.score,
-                path: result.path.clone(),
+                ..*result
             }));
             parts.push(Some(Part {
                 snapshot: found.part.snapshot.clone(),

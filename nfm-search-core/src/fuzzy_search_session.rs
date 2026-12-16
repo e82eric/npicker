@@ -295,7 +295,7 @@ where
             // What the source says comes first goes on doing so as more is
             // found, as for its groups.
             let plan = crate::store::search_plan(snapshot.as_ref(), &query);
-            merge_cached_search(cache, &query, delta, self.sort_mode, snapshot.as_ref(), plan.as_ref())
+            merge_cached_search(cache, &query, delta, self.sort_mode, plan.as_ref())
         } else if use_extension_cache {
             let Some(output) = search_with_match_cache(
                 Arc::clone(&snapshot),
@@ -364,21 +364,13 @@ where
     }
 }
 
-fn merge_cached_search<S: ItemsSource>(
+fn merge_cached_search(
     cache: &mut SearchCache,
     query: &str,
     delta: SearchOutput,
     sort_mode: SearchSortMode,
-    snapshot: &S,
     plan: &(dyn crate::store::SearchPlan + '_),
 ) -> SearchOutput {
-    // What a source shows for a row may change as rows are added, as a
-    // table's columns widen: a row found before is shown as it is now.
-    for result in &mut cache.results {
-        if let Some(shown) = plan.display_text(result.node_index) {
-            result.path = shown;
-        }
-    }
     cache.query = query.to_owned();
     cache.searched_len = delta.total;
     cache.matched += delta.matched;
@@ -397,15 +389,8 @@ fn merge_cached_search<S: ItemsSource>(
         cache.results.extend(delta.results);
         match sort_mode {
             // As a search ranks them: after the score, by how long what is
-            // searched is, which is not always what is shown.
-            SearchSortMode::Score => {
-                let mut stack = [0u8; 4096];
-                let mut heap = Vec::new();
-                cache.results.sort_by_cached_key(|result| {
-                    let length = snapshot.get_string(result.node_index, &mut stack, &mut heap).len();
-                    (std::cmp::Reverse(result.score), length, result.node_index)
-                });
-            }
+            // searched is, which each keeps, so none is read again.
+            SearchSortMode::Score => cache.results.sort_by(compare_search_results),
             SearchSortMode::SourceOrder => cache.results.sort_by_key(|result| result.node_index),
         }
         cache.results.truncate(RESULT_LIMIT);
@@ -430,6 +415,14 @@ fn merge_cached_search<S: ItemsSource>(
         total: cache.searched_len,
         match_bitmap: cache.match_bitmap.clone(),
     }
+}
+
+fn compare_search_results(left: &SearchResult, right: &SearchResult) -> std::cmp::Ordering {
+    right
+        .score
+        .cmp(&left.score)
+        .then_with(|| left.length.cmp(&right.length))
+        .then_with(|| left.node_index.cmp(&right.node_index))
 }
 
 fn is_plain_fuzzy_term(query: &str) -> bool {
@@ -496,13 +489,15 @@ mod tests {
             let mut last = Vec::new();
             for shown in [2, 4] {
                 let rows = FlatSnapshot::from_items(rows[..shown].iter().copied());
-                store.publish(Arc::new(Grouped { rows }));
+                let source = Arc::new(Grouped { rows });
+                store.publish(source.clone());
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 loop {
                     let left = deadline.saturating_duration_since(std::time::Instant::now());
                     let update = receive.recv_timeout(left).unwrap();
                     if update.searched == shown {
-                        last = update.results.into_iter().map(|result| result.path).collect();
+                        let found = update.results.into_iter();
+                        last = found.map(|result| source.row_text(result.node_index, query)).collect();
                         break;
                     }
                 }

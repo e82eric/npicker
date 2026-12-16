@@ -910,11 +910,8 @@ fn suggestions_for(
         ));
         nfm_search_core::search::search(snapshot, &prefix, || false)
             .map(|output| {
-                output
-                    .results
-                    .into_iter()
-                    .map(|result| result.path)
-                    .collect()
+                let found = output.results.iter();
+                found.map(|result| values[result.node_index].clone()).collect()
             })
             .unwrap_or_default()
     };
@@ -1102,7 +1099,6 @@ struct StructuredSearchPlan<'a> {
     filters: Vec<Filter>,
     sorts: Vec<Sort>,
     invalid_filter: bool,
-    display_columns: Vec<usize>,
 }
 
 impl<'a> StructuredSearchPlan<'a> {
@@ -1158,22 +1154,12 @@ impl<'a> StructuredSearchPlan<'a> {
                 })
                 .collect()
         };
-        let display_columns = if parsed.display_columns.is_empty() {
-            (0..snapshot.schema.columns.len()).collect()
-        } else {
-            parsed
-                .display_columns
-                .into_iter()
-                .filter_map(|column| snapshot.schema.column_index(&column))
-                .collect()
-        };
         Self {
             snapshot,
             fuzzy_query: parsed.search,
             filters,
             sorts,
             invalid_filter,
-            display_columns,
         }
     }
 }
@@ -1265,10 +1251,6 @@ impl SearchPlan for StructuredSearchPlan<'_> {
 
     fn has_custom_sort(&self) -> bool {
         !self.sorts.is_empty()
-    }
-
-    fn display_text(&self, index: usize) -> Option<String> {
-        Some(self.snapshot.format_row(index, &self.display_columns))
     }
 }
 
@@ -1508,21 +1490,10 @@ mod tests {
             .add_record(&csv::StringRecord::from(vec!["gamma", "1"]))
             .unwrap();
         let snapshot = store.snapshot();
-        let output = nfm_search_core::search::search(
-            Arc::clone(&snapshot),
-            "/:Name!=gamma /!Descending==Length /#Display==Name",
-            || false,
-        )
-        .unwrap();
+        let query = "/:Name!=gamma /!Descending==Length /#Display==Name";
+        let output = nfm_search_core::search::search(Arc::clone(&snapshot), query, || false).unwrap();
         assert_eq!(output.matched, 2);
-        assert_eq!(
-            output
-                .results
-                .iter()
-                .map(|result| result.path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["alpha", "beta"]
-        );
+        assert_eq!(shown(&snapshot, query, &output), ["alpha", "beta"]);
         assert_eq!(snapshot.value(output.results[0].node_index), "alpha,10");
     }
 
@@ -1549,7 +1520,7 @@ mod tests {
         let names = |query: &str| -> Vec<String> {
             let query = format!("{query} /#Display==Name");
             let output = nfm_search_core::search::search(Arc::clone(&snapshot), &query, || false);
-            output.unwrap().results.into_iter().map(|result| result.path).collect()
+            shown(&snapshot, &query, &output.unwrap())
         };
         // Group by group, in the order they were added within one, and those
         // of no group last.
@@ -1563,6 +1534,17 @@ mod tests {
         assert!(!plain.snapshot().has_groups());
     }
 
+    /// What a table shows for the rows a search of it for `query` found, in
+    /// the order it found them.
+    fn shown(
+        snapshot: &StructuredStreamingSnapshot,
+        query: &str,
+        output: &nfm_search_core::search::SearchOutput,
+    ) -> Vec<String> {
+        let results = output.results.iter();
+        results.map(|result| snapshot.display_row(result.node_index, query)).collect()
+    }
+
     /// The `Name` of every row `query` matches, in result order.
     fn names(schema: StructuredSchema, rows: &[[&str; 2]], query: &str) -> Vec<String> {
         let mut store = StructuredStreamingStore::new(schema);
@@ -1572,12 +1554,9 @@ mod tests {
                 .unwrap();
         }
         let query = format!("{query} /#Display==Name");
-        nfm_search_core::search::search(store.snapshot(), &query, || false)
-            .unwrap()
-            .results
-            .into_iter()
-            .map(|result| result.path)
-            .collect()
+        let snapshot = store.snapshot();
+        let output = nfm_search_core::search::search(Arc::clone(&snapshot), &query, || false).unwrap();
+        shown(&snapshot, &query, &output)
     }
 
     fn schema(value_type: &str) -> StructuredSchema {
@@ -1709,8 +1688,8 @@ mod tests {
         assert_eq!(snapshot.value(output.results[0].node_index), "big,123456,x");
         // Sorting and filters still read the KB.
         let query = "/:Size>1MB /#Display==Name";
-        let output = nfm_search_core::search::search(snapshot, query, || false).unwrap();
-        assert_eq!(output.results[0].path, "big");
+        let output = nfm_search_core::search::search(snapshot.clone(), query, || false).unwrap();
+        assert_eq!(shown(&snapshot, query, &output), ["big"]);
 
         let mut schema = schema;
         assert!(schema.set_format("size", "time").is_err());
@@ -1756,11 +1735,12 @@ mod tests {
                 .unwrap();
         }
         let query = "/!Descending==Value /#Display==Name";
-        let output = nfm_search_core::search::search(store.snapshot(), query, || false).unwrap();
+        let snapshot = store.snapshot();
+        let output = nfm_search_core::search::search(Arc::clone(&snapshot), query, || false).unwrap();
         assert_eq!(output.matched, rows);
         assert_eq!(output.results.len(), nfm_search_core::search::RESULT_LIMIT);
-        assert_eq!(output.results[0].path, format!("row{}", rows - 1));
-        assert_eq!(output.results[1].path, format!("row{}", rows - 2));
+        let shown = shown(&snapshot, query, &output);
+        assert_eq!(shown[..2], [format!("row{}", rows - 1), format!("row{}", rows - 2)]);
     }
 
     #[test]
@@ -1807,8 +1787,7 @@ mod tests {
         assert_eq!(snapshot.header("/#Display==Length"), "Length");
 
         let output = nfm_search_core::search::search(Arc::clone(&snapshot), "", || false).unwrap();
-        assert_eq!(output.results[0].path, "alpha  10");
-        assert_eq!(output.results[1].path, "beta   2");
+        assert_eq!(shown(&snapshot, "", &output), ["alpha  10", "beta   2"]);
         assert_eq!(snapshot.value(output.results[0].node_index), "alpha,10");
     }
 
@@ -2010,15 +1989,12 @@ mod completed_source_tests {
     }
 
     /// What a search finds of a table as its rows are added, in batches,
-    /// and what one search of them all finds: each row's number, score and
-    /// what it shows, and how many were found. Later rows are wider, so the
-    /// columns widen as they come.
-    #[allow(clippy::type_complexity)]
+    /// and what one search of them all finds: the rows, and how many.
     fn as_added_and_at_once(
         query: &str,
         sort: nfm_search_core::search::SearchSortMode,
         grouped: bool,
-    ) -> [(Vec<(usize, u32, String)>, usize); 2] {
+    ) -> [(Vec<nfm_search_core::search::SearchResult>, usize); 2] {
         use nfm_search_core::fuzzy_search_session::FuzzySearchSession;
         use nfm_search_core::snapshot_store::SnapshotStore;
         const ROWS: usize = 2_600;
@@ -2051,16 +2027,14 @@ mod completed_source_tests {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 let update = receive.recv_timeout(left).expect("the rows added are searched");
                 if update.searched == row + 1 {
-                    let results = update.results.into_iter();
-                    found = (results.map(|result| (result.node_index, result.score, result.path)).collect(), update.matched);
+                    found = (update.results, update.matched);
                     break;
                 }
             }
         }
         session.stop();
         let once = nfm_search_core::search::search_with_sort(table.snapshot(), query, sort, || false).unwrap();
-        let results = once.results.into_iter();
-        [found, (results.map(|result| (result.node_index, result.score, result.path)).collect(), once.matched)]
+        [found, (once.results, once.matched)]
     }
 
     #[test]

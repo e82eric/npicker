@@ -1858,7 +1858,8 @@ where
         let source = displayed.snapshot.source(result.node_index)?;
         Some(Selection {
             item: displayed.snapshot.item(result.node_index)?,
-            text: result.path.clone(),
+            // What the row shows, read from the source it was found in.
+            text: displayed.snapshot.row_text(result.node_index, &displayed.query)?,
             index,
             member,
             source_version: source.version(),
@@ -2608,8 +2609,8 @@ where
                 } else {
                     let display = displayed
                         .snapshot
-                        .display_text(result.node_index, &displayed.query)
-                        .unwrap_or_else(|| result.path.clone());
+                        .row_text(result.node_index, &displayed.query)
+                        .unwrap_or_default();
                     // A row under a title is set in from it.
                     let mut inset =
                         if self.group_at(index).is_some() { GROUP_INDENT } else { 0.0 };
@@ -8483,10 +8484,7 @@ mod group_tests {
         let displayed = picker.displayed.as_ref().unwrap();
         let text = |index: usize| {
             let result = &displayed.output.results[index];
-            let text = displayed
-                .snapshot
-                .display_text(result.node_index, "")
-                .unwrap_or_default();
+            let text = displayed.snapshot.row_text(result.node_index, "").unwrap_or_default();
             let mark = if index == picker.selected { ">" } else { " " };
             format!("{mark}{}", text.trim())
         };
