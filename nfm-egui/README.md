@@ -51,6 +51,7 @@ let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
         }
         Some(PickerEvent::Cancelled)
         | Some(PickerEvent::CustomAction { .. })
+        | Some(PickerEvent::Answered { .. })
         | None => {}
     }
 });

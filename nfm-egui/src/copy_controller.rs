@@ -745,7 +745,9 @@ mod tests {
         assert_eq!(mode.reflow_selection_text(), Some("old text"));
         mode.moved(Motion::Right, CellPosition { x: 4, y: 0 });
         assert!(mode.reflow_selection_text().is_none());
-        assert_eq!(mode.visual_mode, VisualMode::Characterwise);
+        // The selection is made again where the cursor now is, of the kind
+        // it was.
+        assert_eq!(mode.visual_mode, VisualMode::Blockwise);
         let doc = document(&[("abcdefgh", false), ("next", false)]);
         let update = CopyController::new(&mut mode, &doc, view)
             .execute(CopyAction::YankVisual)

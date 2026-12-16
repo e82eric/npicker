@@ -4278,6 +4278,9 @@ mod query_parity_tests {
         assert_eq!(open(&picker), None);
         // Choosing a row runs its command: the second is the host's.
         tap(&ctx, &mut picker, Key::Enter, Modifiers::CTRL);
+        // The list is searched on a thread of its own, and has no rows to
+        // choose from until that has answered.
+        assert_eq!(palette_matches(&mut picker)[1], PickerAction::Custom(3));
         draw(&ctx, &mut picker, vec![key(Key::ArrowDown), key(Key::Enter)]);
         let (_, event) = draw(&ctx, &mut picker, vec![]);
         assert!(matches!(
