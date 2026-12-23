@@ -339,7 +339,7 @@ impl GridFigure {
         }
         if let Some(outline) = self.outline {
             painter.rect_stroke(
-                target.expand(2.0),
+                target,
                 4.0,
                 egui::Stroke::new(1.5, outline),
                 egui::StrokeKind::Inside,
