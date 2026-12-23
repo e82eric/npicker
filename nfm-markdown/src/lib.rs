@@ -349,6 +349,9 @@ struct Markdown<'a> {
     /// The last line is a heading with its own room under it, which the next
     /// block has in place of the blank line.
     headed: bool,
+    /// The last line is a paragraph's or a list's text, which a diagram goes
+    /// right under: it has a margin of its own.
+    told: bool,
     /// Inside an HTML comment, which can end in a later piece of HTML.
     comment: bool,
     /// Inside a front matter block.
@@ -388,6 +391,7 @@ impl<'a> Markdown<'a> {
             table: None,
             gap: false,
             headed: false,
+            told: false,
             comment: false,
             metadata: false,
             term: false,
@@ -510,6 +514,7 @@ impl<'a> Markdown<'a> {
         self.out.set_hang(Vec::new());
         self.out.set_word_wrap(true);
         self.out.set_fill(None);
+        self.told = false;
         let headed = std::mem::take(&mut self.headed);
         if std::mem::take(&mut self.gap) && !headed && self.out.lines > 0 {
             if self.quoted() {
@@ -566,17 +571,19 @@ impl<'a> Markdown<'a> {
         self.shown(text, style);
     }
 
-    /// Ends the block being written, leaving a blank line before the next.
+    /// Whether the line being written is in a quote, and starts with its bar.
     fn quoted(&self) -> bool {
         self.blocks
             .iter()
             .any(|block| matches!(block, Block::Quote { .. }))
     }
 
+    /// Ends the block being written, leaving a blank line before the next.
     fn end_block(&mut self) {
         self.out.finish_line();
         self.gap = true;
         self.headed = false;
+        self.told = false;
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -695,7 +702,10 @@ impl<'a> Markdown<'a> {
     fn end_svg(&mut self) {
         let source = self.svg.take().unwrap_or_default();
         match nfm_figure::svg(&source, "", &self.theme.figures) {
-            Ok(figure) => self.figure(figure),
+            Ok(figure) => {
+                self.gap &= !self.told;
+                self.figure(figure);
+            }
             Err(error) => {
                 self.begin_line();
                 let style = Style {
@@ -1017,7 +1027,13 @@ impl<'a> Markdown<'a> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::HtmlBlock => self.end_block(),
+            TagEnd::Paragraph => {
+                // One that ends in a picture has ended its line.
+                let told = !self.out.current.is_empty();
+                self.end_block();
+                self.told = told;
+            }
+            TagEnd::HtmlBlock => self.end_block(),
             TagEnd::Heading(_) => {
                 self.heading = None;
                 // Its own room is under it, and no blank row. A quote's bar
@@ -1032,6 +1048,7 @@ impl<'a> Markdown<'a> {
                 self.out.finish_line();
                 self.blocks.pop();
                 self.gap = true;
+                self.told = false;
             }
             TagEnd::CodeBlock => {
                 self.code_block = false;
@@ -1046,6 +1063,7 @@ impl<'a> Markdown<'a> {
                     .blocks
                     .iter()
                     .any(|block| matches!(block, Block::List { .. }));
+                self.told = true;
             }
             TagEnd::Item => {
                 // An item with no text still shows its marker.
@@ -1228,11 +1246,28 @@ mod tests {
         let layout = shown(&format!("Before\n\n```svg\n{SMALL}\n```\n\nAfter"), &|_| None);
         let figures = figures(&layout);
         assert_eq!(figures.len(), 1);
-        // Fifty points are three rows of twenty, after the text and a gap.
-        assert_eq!((figures[0].row, figures[0].rows, figures[0].column), (2, 3, 0));
+        // Fifty points are three rows of twenty, right under the text.
+        assert_eq!((figures[0].row, figures[0].rows, figures[0].column), (1, 3, 0));
         assert_eq!(figures[0].figure.description(), "a small thing");
-        // The text, the figure and what follows, a blank row between each.
-        assert_eq!(layout.total_rows(), 8);
+        // The text and the figure, then what follows, each with a blank row.
+        assert_eq!(layout.total_rows(), 7);
+        // The first figure's row after what is above it: right under text, and
+        // a blank row under what is no text or is itself a figure.
+        let files = |name: &str| (name == "a.svg").then(|| SMALL.as_bytes().to_vec());
+        for (above, row) in [
+            ("- one\n- two", 2),
+            ("- one\n\n- two", 3),
+            ("## Head", 1),
+            ("> quoted", 2),
+            ("```\ncode\n```", 2),
+            ("|a|\n|-|", 3),
+            ("![said](a.svg)", 4),
+            ("<p>html</p>", 2),
+        ] {
+            let layout = shown(&format!("{above}\n\n```svg\n{SMALL}\n```"), &files);
+            let last = self::figures(&layout).last().unwrap().row;
+            assert_eq!(last, row, "{above}");
+        }
 
         let code = lines("```svg\n<svg>\n```\n");
         assert!(code[0].starts_with("svg: "), "{code:?}");
