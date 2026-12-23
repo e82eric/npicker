@@ -2,6 +2,7 @@
 //! A preview or an output page wraps the lines to its width, and copy mode
 //! and quick select work on them.
 use nfm_egui::egui::Color32;
+use nfm_egui::figure::Figure;
 use nfm_egui::styled_document::{
     ColumnStyleRun, DocumentBuilder, DocumentRange, LineFormat, Position, Style, StyledDocument,
 };
@@ -19,6 +20,8 @@ pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
 pub const STRIKE: u8 = 4;
 pub const FAINT: u8 = 32;
+/// Text that is there to be found and is not seen, as a figure's is.
+const INVISIBLE: u8 = 16;
 
 /// Colors for markdown; `None` uses the preview's text color.
 #[derive(Clone, Debug)]
@@ -45,7 +48,12 @@ pub struct Theme {
     pub alerts: [Color32; 5],
     /// Whether a link's address is shown after its text.
     pub link_destinations: bool,
+    /// What diagrams are drawn in.
+    pub figures: nfm_figure::Colors,
 }
+/// The files a document can show pictures from: the bytes of the one a
+/// picture's address names, if there is one.
+pub type Files<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 impl Default for Theme {
     fn default() -> Self {
         Self {
@@ -71,6 +79,7 @@ impl Default for Theme {
                 Color32::from_rgb(0xfb, 0x49, 0x34),
             ],
             link_destinations: true,
+            figures: nfm_figure::Colors::default(),
         }
     }
 }
@@ -87,6 +96,8 @@ pub struct DocumentWriter {
     blank: bool,
     /// How the lines being written are laid out.
     format: LineFormat,
+    /// The line being written is this figure.
+    figure: Option<Arc<Figure>>,
     /// The lines ended, for tests: nfm lays documents out only for previews.
     #[cfg(test)]
     rows: Vec<Vec<(String, Style)>>,
@@ -153,10 +164,29 @@ impl DocumentWriter {
         self.blank = text.is_empty();
         self.last_len = text.len();
         // Every row here is well formed, so this cannot fail.
-        let _ = self
-            .builder
-            .push_line(&text, &columns, &styles, &self.format);
+        let _ = match self.figure.take() {
+            Some(figure) => {
+                // It is not blank, though it may have no text.
+                self.blank = false;
+                self.builder
+                    .push_figure(&text, &columns, &styles, &self.format, figure)
+            }
+            None => self
+                .builder
+                .push_line(&text, &columns, &styles, &self.format),
+        };
         self.lines += 1;
+    }
+    /// Ends the current line as `figure`, after what the line starts with.
+    /// The figure's description is the line's text, under it.
+    pub fn figure(&mut self, figure: Arc<Figure>) {
+        let hidden = Style {
+            flags: INVISIBLE,
+            ..Default::default()
+        };
+        self.push(figure.description(), hidden);
+        self.figure = Some(figure);
+        self.end_line();
     }
     /// Whether the lines ended from here break between words rather than
     /// wherever the row ends.
@@ -204,10 +234,16 @@ impl DocumentWriter {
         self.push(text, style);
         self.end_line();
     }
-    /// Lays out `markdown` from the start of a line.
+    /// Lays out `markdown` from the start of a line. A picture in it is its
+    /// description: see `markdown_with`. A fence of `svg` is drawn.
     pub fn markdown(&mut self, markdown: &str, theme: &Theme) {
+        self.markdown_with(markdown, theme, &|_| None);
+    }
+    /// `markdown`, whose pictures are those of `files`. One that is not
+    /// there, or is no picture, is its description.
+    pub fn markdown_with(&mut self, markdown: &str, theme: &Theme, files: Files<'_>) {
         self.finish_line();
-        Markdown::new(self, theme).render(markdown);
+        Markdown::new(self, theme, files).render(markdown);
     }
     pub fn finish(mut self) -> Arc<StyledDocument> {
         self.finish_line();
@@ -271,10 +307,20 @@ struct Link {
     text: String,
     image: bool,
 }
+/// A picture there is a file for, whose description is being read.
+struct Picture {
+    address: String,
+    bytes: Vec<u8>,
+    description: String,
+}
 
 struct Markdown<'a> {
     out: &'a mut DocumentWriter,
     theme: &'a Theme,
+    files: Files<'a>,
+    picture: Option<Picture>,
+    /// The fence of `svg` being read.
+    svg: Option<String>,
     flags: u8,
     heading: Option<HeadingLevel>,
     links: Vec<Link>,
@@ -310,10 +356,13 @@ fn cell_width(cell: &[(String, Style)]) -> usize {
 }
 
 impl<'a> Markdown<'a> {
-    fn new(out: &'a mut DocumentWriter, theme: &'a Theme) -> Self {
+    fn new(out: &'a mut DocumentWriter, theme: &'a Theme, files: Files<'a>) -> Self {
         Self {
             out,
             theme,
+            files,
+            picture: None,
+            svg: None,
             flags: 0,
             heading: None,
             links: Vec::new(),
@@ -509,6 +558,23 @@ impl<'a> Markdown<'a> {
     }
 
     fn event(&mut self, event: Event<'_>) {
+        if let Some(picture) = &mut self.picture {
+            match event {
+                Event::End(TagEnd::Image) => self.end_picture(),
+                Event::Text(text) | Event::Code(text) => picture.description.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => picture.description.push(' '),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(svg) = &mut self.svg {
+            match event {
+                Event::End(TagEnd::CodeBlock) => self.end_svg(),
+                Event::Text(text) => svg.push_str(&text),
+                _ => {}
+            }
+            return;
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -524,6 +590,8 @@ impl<'a> Markdown<'a> {
             }
             Event::Html(html) => self.html(&html, true),
             Event::InlineHtml(html) => self.html(&html, false),
+            // After a figure, which ended its line.
+            Event::SoftBreak if self.table.is_none() && self.out.current.is_empty() => {}
             Event::SoftBreak => self.text(" "),
             Event::HardBreak if self.table.is_some() => self.text(" "),
             Event::HardBreak => {
@@ -563,6 +631,63 @@ impl<'a> Markdown<'a> {
                 self.shown(&format!("[{name}]"), style);
             }
         }
+    }
+
+    /// A figure on lines of its own, in the blocks it is in.
+    fn figure(&mut self, figure: Arc<Figure>) {
+        self.out.finish_line();
+        self.begin_line();
+        self.out.figure(figure);
+    }
+
+    /// The picture whose description was read. What is not one is said as a
+    /// picture there is no file for is, with why.
+    fn end_picture(&mut self) {
+        let Some(picture) = self.picture.take() else {
+            return;
+        };
+        let Picture {
+            address,
+            bytes,
+            description,
+        } = picture;
+        let source = format!("![{description}]({address})");
+        let path = address.split(['?', '#']).next().unwrap_or_default();
+        match nfm_figure::picture(&bytes, path, &description, &source, &self.theme.figures) {
+            Ok(figure) => {
+                for link in &mut self.links {
+                    link.text.push_str(&description);
+                }
+                self.figure(figure);
+            }
+            Err(error) => {
+                let style = self.marker_style();
+                let said = if description.is_empty() { &address } else { &description };
+                self.inline(&format!("[image: {said}: {error}]"), style);
+            }
+        }
+    }
+
+    /// The fence of `svg` that was read, drawn. One that is not an SVG is
+    /// shown as the code it is, after why.
+    fn end_svg(&mut self) {
+        let source = self.svg.take().unwrap_or_default();
+        match nfm_figure::svg(&source, "", &self.theme.figures) {
+            Ok(figure) => self.figure(figure),
+            Err(error) => {
+                self.begin_line();
+                let style = Style {
+                    flags: FAINT,
+                    ..self.marker_style()
+                };
+                self.out.push(&format!("svg: {error}"), style);
+                self.out.end_line();
+                self.highlighter = highlighter("xml", self.theme.code_theme.as_deref());
+                self.code_lines(&source);
+                self.highlighter = None;
+            }
+        }
+        self.end_block();
     }
 
     fn code_lines(&mut self, text: &str) {
@@ -733,6 +858,12 @@ impl<'a> Markdown<'a> {
                 self.out.push(title, style);
                 self.out.end_line();
             }
+            Tag::CodeBlock(CodeBlockKind::Fenced(language))
+                if language.trim().eq_ignore_ascii_case("svg") =>
+            {
+                self.out.finish_line();
+                self.svg = Some(String::new());
+            }
             Tag::CodeBlock(kind) => {
                 self.out.finish_line();
                 if let CodeBlockKind::Fenced(language) = kind
@@ -814,6 +945,18 @@ impl<'a> Markdown<'a> {
                 image: false,
             }),
             Tag::Image { dest_url, .. } => {
+                // A heading or a table's cell has no room for one.
+                if self.table.is_none()
+                    && self.heading.is_none()
+                    && let Some(bytes) = (self.files)(&dest_url)
+                {
+                    self.picture = Some(Picture {
+                        address: dest_url.to_string(),
+                        bytes,
+                        description: String::new(),
+                    });
+                    return;
+                }
                 let style = self.marker_style();
                 self.inline("[image: ", style);
                 self.links.push(Link {
@@ -1021,6 +1164,68 @@ mod tests {
     /// Each line's text.
     fn lines(markdown: &str) -> Vec<String> {
         written(markdown).texts()
+    }
+
+    /// The document of `markdown` with the files `files`, in a pane 40 cells
+    /// across.
+    fn shown(markdown: &str, files: Files<'_>) -> Arc<nfm_egui::styled_document::DocumentLayout> {
+        let mut writer = DocumentWriter::default();
+        writer.markdown_with(markdown, &Theme::default(), files);
+        let cell = nfm_egui::egui::vec2(10.0, 20.0);
+        writer
+            .finish()
+            .layout_for(40, cell, &nfm_egui::Cancellation::never())
+            .unwrap()
+    }
+    fn figures(
+        layout: &nfm_egui::styled_document::DocumentLayout,
+    ) -> Vec<nfm_egui::figure::GridFigure> {
+        use nfm_egui::copy_document::CopyDocument;
+        let rows = layout.total_rows();
+        match layout.viewport(0, rows, &Default::default()).unwrap() {
+            nfm_egui::Preview::Grid { figures, .. } => figures,
+            _ => panic!("a document is a grid"),
+        }
+    }
+    const SMALL: &str = r#"<svg viewBox="0 0 100 50" aria-label="a small thing"/>"#;
+
+    #[test]
+    fn a_fence_of_svg_is_a_figure_and_one_that_is_none_is_its_code() {
+        let layout = shown(&format!("Before\n\n```svg\n{SMALL}\n```\n\nAfter"), &|_| None);
+        let figures = figures(&layout);
+        assert_eq!(figures.len(), 1);
+        // Fifty points are three rows of twenty, after the text and a gap.
+        assert_eq!((figures[0].row, figures[0].rows, figures[0].column), (2, 3, 0));
+        assert_eq!(figures[0].figure.description(), "a small thing");
+        // The text, the figure and what follows, a blank row between each.
+        assert_eq!(layout.total_rows(), 8);
+
+        let code = lines("```svg\n<svg>\n```\n");
+        assert!(code[0].starts_with("svg: "), "{code:?}");
+        assert_eq!(code[1], "  <svg>");
+    }
+
+    #[test]
+    fn a_picture_with_a_file_is_a_figure_where_it_stands() {
+        let files = |name: &str| (name == "a.svg").then(|| SMALL.as_bytes().to_vec());
+        let layout = shown("- One\n\n  ![said](a.svg)\n  and more", &files);
+        let figures = figures(&layout);
+        assert_eq!(figures.len(), 1);
+        // Under the item's text, and what follows it is on a line of its own.
+        assert_eq!((figures[0].row, figures[0].column, figures[0].columns), (2, 2, 38));
+        assert_eq!(figures[0].figure.description(), "said");
+        use nfm_egui::copy_document::CopyDocument;
+        let row = |row| layout.text_row(row).unwrap().unwrap().text.text;
+        assert_eq!(row(5).trim_end(), "  and more");
+        // With no file, or in a table, it is its description.
+        assert_eq!(lines("![said](b.svg)")[0], "[image: said]");
+        let table = shown("|a|\n|-|\n|![said](a.svg)|", &files);
+        assert!(self::figures(&table).is_empty());
+        // A file that is no picture says so.
+        let broken = |_: &str| Some(b"nothing".to_vec());
+        let layout = shown("![said](a.png)", &broken);
+        let first = layout.text_row(0).unwrap().unwrap().text.text;
+        assert!(first.starts_with("[image: said: "), "{first}");
     }
 
     #[test]
