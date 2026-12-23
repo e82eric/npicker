@@ -1357,6 +1357,7 @@ impl PreviewCopyMode {
         let Preview::Grid {
             columns,
             cells,
+            mut figures,
             total_rows,
             lines,
         } = self.document.grid(self.top, rows, appearance)?
@@ -1364,8 +1365,12 @@ impl PreviewCopyMode {
             return None;
         };
         let left = (self.left as usize).min(columns.saturating_sub(1));
+        for figure in &mut figures {
+            figure.column -= left as isize;
+        }
         Some(Preview::Grid {
             columns: columns - left,
+            figures,
             cells: cells
                 .chunks(columns)
                 .flat_map(|row| row.iter().skip(left).cloned())
@@ -2174,12 +2179,16 @@ impl PreviewCopyMode {
         let Some(Preview::Grid {
             columns,
             mut cells,
+            mut figures,
             total_rows,
             ..
         }) = self.document.grid(self.top, rows, appearance)
         else {
             return;
         };
+        for figure in &mut figures {
+            figure.column -= self.left as isize;
+        }
         if let Some(quick) = &self.quick_select {
             if quick.view.viewport_rows != self.document.in_view(self.top, rows) as u32
                 || previous_columns != self.viewport_columns
@@ -2244,6 +2253,7 @@ impl PreviewCopyMode {
                 &Preview::Grid {
                     columns: visible,
                     cells,
+                    figures,
                     total_rows,
                     lines: None,
                 },
@@ -2448,6 +2458,26 @@ impl PreviewCopyMode {
                 }
             }
         }
+        // A figure can cover what is behind its cells, so it says for itself
+        // that it is selected, and that the cursor is in it.
+        for figure in &mut figures {
+            let first = self.top as i64 + figure.row as i64;
+            let rows = first..first + figure.rows as i64;
+            let holds = |range: &CellRange| {
+                (range.start.y as i64) < rows.end && range.end.y as i64 >= rows.start
+            };
+            figure.tint = match (&yank, &selected) {
+                (Some((range, false)), _) if holds(range) => Some(yank_background),
+                (_, Some((range, false))) if holds(range) => {
+                    Some(appearance.palette.preview_selection_background)
+                }
+                _ => None,
+            };
+            if !searching && rows.contains(&(self.mode.cursor.y as i64)) {
+                let cursor = appearance.palette.copy_cursor_background;
+                figure.outline = Some(cursor.unwrap_or(appearance.palette.accent));
+            }
+        }
         let left = self.left as usize;
         let visible = (columns.saturating_sub(left)).min(width as usize).max(1);
         let cells = cells
@@ -2460,6 +2490,7 @@ impl PreviewCopyMode {
             &Preview::Grid {
                 columns: visible,
                 cells,
+                figures,
                 total_rows,
                 lines: None,
             },

@@ -2,6 +2,7 @@
 //! than another terminal or a grid of styled cells.
 use crate::copy_document::{CopyDocument, DocumentMetadata, DocumentRow};
 use crate::copy_mode::{CellPosition, CopySelection, TextRow};
+use crate::figure::{Figure, GridFigure};
 use crate::{Appearance, Cancellation, Preview, PreviewCell, PreviewProvider, PreviewRequest};
 use nfm_search_core::store::{ChunkedSnapshot, ChunkedStorage};
 use std::ops::Range;
@@ -89,9 +90,14 @@ pub struct DocumentBuilder {
     /// past the end, has none. Only as long as the last line with one.
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
+    /// The lines that are figures, in order.
+    figures: Vec<(usize, Arc<Figure>)>,
     line_start: usize,
     source_origin: usize,
 }
+/// The cell a document is laid out for when nothing says how large it is, in
+/// points: only figures take up more or fewer rows for it.
+const USUAL_CELL: egui::Vec2 = egui::vec2(8.5, 20.0);
 /// The largest size a line is drawn at, as a multiple of the text size.
 pub const MAX_LINE_SCALE: f32 = 4.0;
 /// A line's size as layouts use it: at least the text size, and finite.
@@ -157,6 +163,7 @@ impl Default for DocumentBuilder {
             scales: Vec::new(),
             line_hangs: Vec::new(),
             hangs: Vec::new(),
+            figures: Vec::new(),
             line_start: 0,
             source_origin: 0,
         }
@@ -239,6 +246,27 @@ impl DocumentBuilder {
             hang = self.hangs.len() as u32;
         }
         self.push(text, columns, false, styles, format.fill, format.scale, hang)
+    }
+    /// A line that is a figure, in the room its hang leaves. The line has
+    /// text as any other has, which a search finds it by, and which is under
+    /// the figure: give it an invisible style. It takes as many rows as the
+    /// figure is tall, or its text is long.
+    pub fn push_figure(
+        &mut self,
+        text: &str,
+        columns: &[u32],
+        styles: &[ColumnStyleRun],
+        format: &LineFormat,
+        figure: Arc<Figure>,
+    ) -> Result<(), String> {
+        let line = self.lines.len();
+        let format = LineFormat {
+            scale: 1.0,
+            ..format.clone()
+        };
+        self.push_line(text, columns, styles, &format)?;
+        self.figures.push((line, figure));
+        Ok(())
     }
     #[allow(clippy::too_many_arguments)]
     fn push(
@@ -355,6 +383,7 @@ impl DocumentBuilder {
             scales: self.scales,
             line_hangs: self.line_hangs,
             hangs: self.hangs,
+            figures: self.figures,
             source_origin: self.source_origin,
         })
     }
@@ -379,6 +408,8 @@ pub struct StyledDocument {
     /// See `DocumentBuilder::line_hangs`.
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
+    /// See `DocumentBuilder::figures`.
+    figures: Vec<(usize, Arc<Figure>)>,
     source_origin: usize,
 }
 impl StyledDocument {
@@ -483,7 +514,7 @@ impl StyledDocument {
                 .sum::<usize>();
             widest = widest.max(width.min(max_columns));
         }
-        let mut layout = self.build_layout(widest, cancel)?;
+        let mut layout = self.build_layout(widest, USUAL_CELL, cancel)?;
         layout.synchronous_search = true;
         Ok(Arc::new(layout))
     }
@@ -492,16 +523,29 @@ impl StyledDocument {
         columns: usize,
         cancel: &Cancellation,
     ) -> Result<Arc<DocumentLayout>, String> {
-        self.build_layout(columns, cancel).map(Arc::new)
+        self.layout_for(columns, USUAL_CELL, cancel)
+    }
+    /// `layout` for cells `cell` points large, its height that of a row: a
+    /// figure takes the rows it needs of those.
+    pub fn layout_for(
+        self: &Arc<Self>,
+        columns: usize,
+        cell: egui::Vec2,
+        cancel: &Cancellation,
+    ) -> Result<Arc<DocumentLayout>, String> {
+        self.build_layout(columns, cell, cancel).map(Arc::new)
     }
     fn build_layout(
         self: &Arc<Self>,
         columns: usize,
+        cell: egui::Vec2,
         cancel: &Cancellation,
     ) -> Result<DocumentLayout, String> {
         if columns == 0 {
             return Err("Invalid document width".into());
         }
+        let mut figures = Vec::with_capacity(self.figures.len());
+        let mut next_figure = self.figures.iter().peekable();
         let mut rows = Vec::new();
         let mut line_rows = Vec::with_capacity(self.lines.len());
         let mut scaled = false;
@@ -549,6 +593,7 @@ impl StyledDocument {
                         fill: None,
                         scale,
                         hang,
+                        blank: false,
                     });
                     start = range.start + end;
                     hang = hang_id;
@@ -574,7 +619,32 @@ impl StyledDocument {
                 fill: self.fills.get(line).copied().flatten(),
                 scale,
                 hang,
+                blank: false,
             });
+            if let Some((_, figure)) = next_figure.next_if(|(at, _)| *at == line) {
+                let first = line_rows[line];
+                let room = columns - hang_width;
+                let wanted = figure.rows(room as f32 * cell.x, cell.y);
+                // The line goes on for as many rows as the figure needs.
+                while rows.len() - first < wanted {
+                    rows.last_mut().expect("the line has a row").wraps = true;
+                    rows.push(LayoutRow {
+                        start: range.end,
+                        end: range.end,
+                        width: hang_width,
+                        wraps: false,
+                        fill: None,
+                        scale,
+                        hang: hang_id,
+                        blank: true,
+                    });
+                }
+                figures.push(PlacedFigure {
+                    figure: figure.clone(),
+                    rows: first..rows.len(),
+                    columns: hang_width..columns,
+                });
+            }
         }
         static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(DocumentLayout {
@@ -582,6 +652,7 @@ impl StyledDocument {
             columns,
             rows,
             line_rows,
+            figures,
             scaled,
             revision: REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             synchronous_search: false,
@@ -684,12 +755,23 @@ struct LayoutRow {
     fill: Option<Style>,
     /// The row's size, as a multiple of the text size.
     scale: f32,
+    /// A row a figure's line goes on for, past its text.
+    blank: bool,
+}
+/// Where a layout has a figure: its line's rows, and the columns past the
+/// line's hang.
+struct PlacedFigure {
+    figure: Arc<Figure>,
+    rows: Range<usize>,
+    columns: Range<usize>,
 }
 pub struct DocumentLayout {
     document: Arc<StyledDocument>,
     columns: usize,
     rows: Vec<LayoutRow>,
     line_rows: Vec<usize>,
+    /// From the top down.
+    figures: Vec<PlacedFigure>,
     /// Whether any row is drawn larger than the text size.
     scaled: bool,
     revision: u64,
@@ -723,6 +805,12 @@ impl DocumentLayout {
         }
         rows_in_view(|y| self.scale_of(y), self.rows.len() as u64, top as u64, rows)
     }
+    /// The figures of rows `rows`, wholly or in part.
+    fn figures_in(&self, rows: Range<usize>) -> &[PlacedFigure] {
+        let first = self.figures.partition_point(|figure| figure.rows.end <= rows.start);
+        let end = self.figures.partition_point(|figure| figure.rows.start < rows.end);
+        &self.figures[first..end.max(first)]
+    }
     /// What `row` starts with before its text.
     fn hang_cells(&self, row: &LayoutRow) -> &[(String, Style)] {
         self.document
@@ -752,7 +840,7 @@ impl DocumentLayout {
             .unwrap_or(self.rows.len());
         let y = first
             + self.rows[first..end]
-                .partition_point(|r| r.start <= absolute)
+                .partition_point(|r| !r.blank && r.start <= absolute)
                 .saturating_sub(1);
         let row = &self.rows[y];
         let text = self.document.text(row.start..row.end);
@@ -864,9 +952,19 @@ impl DocumentLayout {
                     .map(|line| line as u64)
             })
             .collect();
+        let figures = self.figures_in(first..last).iter().map(|placed| GridFigure {
+            figure: placed.figure.clone(),
+            row: placed.rows.start as isize - first as isize,
+            rows: placed.rows.len(),
+            column: placed.columns.start as isize,
+            columns: placed.columns.len(),
+            tint: None,
+            outline: None,
+        });
         Preview::Grid {
             columns: self.columns,
             cells,
+            figures: figures.collect(),
             total_rows: self.rows.len(),
             lines: Some(crate::preview::GridLines {
                 starts,
@@ -969,7 +1067,23 @@ impl CopyDocument for DocumentLayout {
             return Err("Invalid document selection".into());
         }
         let mut result = String::new();
+        // A figure is copied as its source, once, however many of its rows
+        // are selected and whatever part of them.
+        let figures = if selection.rectangle {
+            &[][..]
+        } else {
+            self.figures_in(start.y as usize..end.y as usize + 1)
+        };
         for y in start.y..=end.y {
+            if let Some(placed) = figures.iter().find(|f| f.rows.contains(&(y as usize))) {
+                if y == start.y || y as usize == placed.rows.start {
+                    result.push_str(placed.figure.source().trim_end());
+                }
+                if y < end.y && y as usize + 1 == placed.rows.end {
+                    result.push('\n');
+                }
+                continue;
+            }
             let layout_row = &self.rows[y as usize];
             let row = self.row(y as usize).unwrap();
             let left = if selection.linewise {
@@ -1076,6 +1190,83 @@ impl CopyDocument for SelectedDocument {
 type Resolver<T> = dyn Fn(&crate::Selection<T>) -> Result<(Arc<StyledDocument>, Option<DocumentRange>), String>
     + Send
     + Sync;
+#[cfg(test)]
+mod figure_tests {
+    use super::*;
+    use crate::copy_mode::CellRange;
+
+    struct Blank;
+    impl crate::figure::Drawing for Blank {
+        fn draw(&self, size: [usize; 2]) -> Result<egui::ColorImage, String> {
+            Ok(egui::ColorImage::filled(size, egui::Color32::RED))
+        }
+    }
+    /// "one", a figure 200 by 90 points with a bar before it, and "two", in
+    /// cells of 10 by 20.
+    fn layout(columns: usize) -> Arc<DocumentLayout> {
+        let mut builder = DocumentBuilder::default();
+        builder.push_row("one", &[0, 1, 2], false, &[]).unwrap();
+        let figure = Figure::new(egui::vec2(200.0, 90.0), "a map", "<svg/>\n", Blank);
+        let format = LineFormat {
+            word_wrap: true,
+            hang: vec![("| ".into(), Style::default())],
+            ..Default::default()
+        };
+        let text = "| a map";
+        let columns_of: Vec<u32> = (0..text.len() as u32).collect();
+        builder.push_figure(text, &columns_of, &[], &format, figure).unwrap();
+        builder.push_row("two", &[0, 1, 2], false, &[]).unwrap();
+        let cell = egui::vec2(10.0, 20.0);
+        builder.finish().layout_for(columns, cell, &Cancellation::never()).unwrap()
+    }
+    fn copied(layout: &DocumentLayout, from: (u32, u64), to: (u32, u64)) -> String {
+        let at = |(x, y)| CellPosition { x, y };
+        let selection = CopySelection {
+            range: CellRange { start: at(from), end: at(to) },
+            rectangle: false,
+            linewise: false,
+            trim: true,
+        };
+        layout.selection_text(&selection).unwrap()
+    }
+
+    #[test]
+    fn a_figure_takes_the_rows_it_is_tall_and_fewer_where_it_is_narrower() {
+        // 90 points of rows of 20 are five; half as wide, three.
+        assert_eq!(layout(40).total_rows(), 7);
+        assert_eq!(layout(12).total_rows(), 5);
+        let wide = layout(40);
+        // It is one line, which its rows go on.
+        let numbers: Vec<_> = (0..7).map(|row| wide.line_number(row).unwrap()).collect();
+        assert_eq!(numbers, [0, 1, 1, 1, 1, 1, 2]);
+        let wraps = |row| wide.text_row(row).unwrap().unwrap().text.wraps_to_next;
+        assert_eq!([1, 4, 5].map(wraps), [true, true, false]);
+        // Its text is found where it is, on the first of them.
+        let found = wide.cell(Position { line: 1, byte: 7 }).unwrap();
+        assert_eq!((found.x, found.y), (7, 1));
+    }
+
+    #[test]
+    fn a_page_that_starts_or_ends_in_a_figure_has_the_part_it_shows() {
+        let layout = layout(40);
+        let on = |first, rows| match layout.viewport(first, rows, &Appearance::default()).unwrap() {
+            Preview::Grid { figures, .. } => figures.iter().map(|f| (f.row, f.rows, f.column, f.columns)).collect::<Vec<_>>(),
+            _ => panic!("a document is a grid"),
+        };
+        assert_eq!(on(0, 3), [(1, 5, 2, 38)]);
+        assert_eq!(on(4, 3), [(-3, 5, 2, 38)]);
+        assert!(on(6, 1).is_empty() && on(0, 1).is_empty());
+    }
+
+    #[test]
+    fn a_figure_is_copied_as_its_source_once_from_any_part_of_it() {
+        let layout = layout(40);
+        assert_eq!(copied(&layout, (0, 0), (2, 6)), "one\n<svg/>\ntwo");
+        assert_eq!(copied(&layout, (5, 3), (9, 4)), "<svg/>");
+        assert_eq!(copied(&layout, (5, 3), (2, 6)), "<svg/>\ntwo");
+        assert_eq!(copied(&layout, (0, 0), (0, 2)), "one\n<svg/>");
+    }
+}
 struct Published {
     key: (u64, usize),
     document: Arc<SelectedDocument>,

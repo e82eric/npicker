@@ -1033,6 +1033,7 @@ fn build_view(
                 "nfm-output",
                 OutputConfig {
                     rows: options.rows.unwrap_or(DEFAULT_OUTPUT_ROWS),
+                    ..Default::default()
                 },
                 writer,
             ))

@@ -76,6 +76,20 @@ search matches and copied text work as on any row. What differs:
 The engine itself counts rows and columns only; `PreviewCopyMode` does the
 arithmetic of heights for the picker's preview and the output page.
 
+### Figures
+
+A line of a styled document can be a figure (`DocumentBuilder::push_figure`):
+a picture that takes as many rows of text as it is tall. Its rows are rows
+like any other, so a page scrolls through a figure a row at a time and can
+start or end in one. What differs:
+
+- The cursor moves through it row by row, and the whole figure is outlined
+  while the cursor is in it.
+- It is one logical line: `yy`, `V` and the line numbers take it as one.
+- Copying any part of it copies its source, once, whole. A rectangular
+  selection copies only what text there is.
+- Its description is its text, which is not seen, so a search finds it.
+
 ### Rows that hang under their line
 
 A styled document's line can ask to break between words and to start its

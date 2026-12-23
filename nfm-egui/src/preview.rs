@@ -54,6 +54,8 @@ pub enum Preview {
     Grid {
         columns: usize,
         cells: Vec<PreviewCell>,
+        /// The pictures drawn on the page's rows.
+        figures: Vec<crate::figure::GridFigure>,
         total_rows: usize,
         /// The rows' logical lines, for the line-number gutter. None leaves the
         /// page unnumbered, as for pages cut from a larger host snapshot.
@@ -411,14 +413,20 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
                 Color32::WHITE,
             );
         }
-        Preview::Grid { columns, cells, .. } => {
+        Preview::Grid {
+            columns,
+            cells,
+            figures,
+            ..
+        } => {
             if *columns == 0 {
                 return;
             }
+            let cell = egui::vec2(typography.cell_width.max(1.0), row_height);
             // Larger rows take more of the pane, so it holds fewer of them:
             // the row that crosses its end is cut off there.
             let mut remaining = rows as f32 * row_height;
-            for row in cells.chunks(*columns).take(rows) {
+            for (y, row) in cells.chunks(*columns).take(rows).enumerate() {
                 let scale = row_scale(row);
                 let row_height = typography.scaled_preview_row_height(ui.ctx(), scale);
                 let cell_width = typography.cell_width.max(1.0) * scale;
@@ -461,6 +469,11 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
                             cell.background
                         },
                     );
+                }
+                // Over what is behind the cells, and under what is in them:
+                // the labels of quick select are read on a figure.
+                for figure in figures.iter().filter(|figure| figure.has_row(y)) {
+                    figure.paint_row(ui, rect, y, cell, appearance);
                 }
                 for (x, cell) in row.iter().enumerate() {
                     let cell_rect = egui::Rect::from_min_size(
@@ -608,6 +621,7 @@ mod tests {
         let grid = Preview::Grid {
             columns: 2,
             cells: [row("Hh", 2.0), row("ab", 1.0), row("cd", 1.0)].concat(),
+            figures: Vec::new(),
             total_rows: 3,
             lines: None,
         };
@@ -666,6 +680,7 @@ mod tests {
         let styled = Preview::Grid {
             columns: 16,
             cells: [row("visible red line"), row("hidden last line")].concat(),
+            figures: Vec::new(),
             total_rows: 2,
             lines: None,
         };

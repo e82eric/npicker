@@ -1,0 +1,311 @@
+//! Pictures in a styled document, such as a markdown page's diagrams. A
+//! figure is one line of its document, laid out over as many rows of text as
+//! it is tall, so a viewport scrolls through it as it does through text and
+//! can show part of it.
+//!
+//! What draws a figure is the document's maker's: see [`Drawing`]. It is
+//! asked for the size the figure has on screen, on a thread of its own, and
+//! what it drew is kept until the size changes.
+use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, Vec2};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Draws a figure's picture at the size it is shown.
+pub trait Drawing: Send + Sync + 'static {
+    /// The picture, `size` pixels across and down, or why there is none.
+    /// Called on a thread of its own.
+    fn draw(&self, size: [usize; 2]) -> Result<ColorImage, String>;
+}
+
+/// The most pixels a picture is drawn with, and the most along a side: one
+/// shown larger is stretched.
+const MOST_PIXELS: f32 = 32.0 * 1024.0 * 1024.0;
+const LONGEST_SIDE: f32 = 8192.0;
+
+pub struct Figure {
+    size: Vec2,
+    description: String,
+    source: String,
+    drawing: Arc<dyn Drawing>,
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The picture last drawn, and the size it was asked for at.
+    shown: Option<([usize; 2], TextureHandle)>,
+    /// One that was drawn and has not been shown yet.
+    drawn: Option<([usize; 2], Result<ColorImage, String>)>,
+    /// Why there is none at the size it was asked for at.
+    failed: Option<([usize; 2], String)>,
+    /// A thread is drawing it.
+    drawing: bool,
+}
+
+/// What there is of a figure's picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Look {
+    Ready(TextureId),
+    /// It is being drawn, and none was drawn before.
+    Waiting,
+    Failed(String),
+}
+
+impl Figure {
+    /// A figure of `size` points, shown smaller where the pane is narrower.
+    /// `description` is what a search finds it by, and `source` what copying
+    /// it copies.
+    pub fn new(
+        size: Vec2,
+        description: impl Into<String>,
+        source: impl Into<String>,
+        drawing: impl Drawing,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            size: size.max(Vec2::splat(1.0)),
+            description: description.into(),
+            source: source.into(),
+            drawing: Arc::new(drawing),
+            state: Arc::default(),
+        })
+    }
+    pub fn size(&self) -> Vec2 {
+        self.size
+    }
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    /// Its size in a pane with `width` points of room for it.
+    pub fn size_within(&self, width: f32) -> Vec2 {
+        self.size * (width.max(1.0) / self.size.x).min(1.0)
+    }
+    /// The rows it takes in a pane with `width` points of room, of rows
+    /// `row_height` tall.
+    pub(crate) fn rows(&self, width: f32, row_height: f32) -> usize {
+        // Not a row more for what rounding adds.
+        let rows = (self.size_within(width).y / row_height.max(1.0) - 0.01).ceil();
+        rows.clamp(1.0, 10_000.0) as usize
+    }
+    /// Its picture for a place `size` points large. One of another size is
+    /// shown until this one is drawn, and `ctx` is repainted when it is.
+    pub fn look(&self, ctx: &Context, size: Vec2) -> Look {
+        let pixels = size * ctx.pixels_per_point();
+        let longest = LONGEST_SIDE.min(ctx.input(|input| input.max_texture_side) as f32);
+        let fit = (longest / pixels.max_elem())
+            .min((MOST_PIXELS / (pixels.x * pixels.y)).sqrt())
+            .min(1.0);
+        let wanted = [pixels.x, pixels.y].map(|side| ((side * fit).round() as usize).max(1));
+
+        let mut state = lock(&self.state);
+        if let Some((size, drawn)) = state.drawn.take() {
+            match drawn {
+                Ok(image) => {
+                    let options = egui::TextureOptions::LINEAR;
+                    state.shown = Some((size, ctx.load_texture("nfm-figure", image, options)));
+                    state.failed = None;
+                }
+                Err(error) => (state.shown, state.failed) = (None, Some((size, error))),
+            }
+        }
+        let have = state.shown.as_ref().is_some_and(|(size, _)| *size == wanted)
+            || state.failed.as_ref().is_some_and(|(size, _)| *size == wanted);
+        // One at a time: where the size changes while one is drawn, as a
+        // pane is resized, the next is drawn at the size it has then.
+        if !have && !state.drawing {
+            match self.draw(ctx.clone(), wanted) {
+                Ok(()) => state.drawing = true,
+                Err(error) => {
+                    state.failed = Some((wanted, format!("no thread to draw it on: {error}")));
+                }
+            }
+        }
+        match (&state.shown, &state.failed) {
+            (Some((_, texture)), _) => Look::Ready(texture.id()),
+            (None, Some((_, error))) => Look::Failed(error.clone()),
+            (None, None) => Look::Waiting,
+        }
+    }
+    /// Start drawing the picture. What is drawn waits for the state's lock,
+    /// which the caller has.
+    fn draw(&self, ctx: Context, size: [usize; 2]) -> std::io::Result<()> {
+        let (drawing, state) = (self.drawing.clone(), self.state.clone());
+        let drawer = std::thread::Builder::new().name("nfm-figure".into());
+        drawer.spawn(move || {
+            // What is drawn can be anyone's file: one that upsets what draws
+            // it is a figure that has no picture, and no more than that.
+            let draw = std::panic::AssertUnwindSafe(|| drawing.draw(size));
+            let drawn = std::panic::catch_unwind(draw)
+                .unwrap_or_else(|_| Err("it could not be drawn".into()));
+            {
+                let mut state = lock(&state);
+                state.drawn = Some((size, drawn));
+                state.drawing = false;
+            }
+            ctx.request_repaint();
+        })?;
+        Ok(())
+    }
+}
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+impl std::fmt::Debug for Figure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Figure")
+            .field("size", &self.size)
+            .field("description", &self.description)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Tells what size it is asked for, and draws when it is told to.
+    struct Slow(mpsc::SyncSender<[usize; 2]>, Mutex<mpsc::Receiver<Result<(), String>>>);
+    impl Drawing for Slow {
+        fn draw(&self, size: [usize; 2]) -> Result<ColorImage, String> {
+            self.0.send(size).unwrap();
+            self.1.lock().unwrap().recv().unwrap()?;
+            assert!(size != [13, 13], "a drawing that goes wrong");
+            Ok(ColorImage::filled(size, Color32::RED))
+        }
+    }
+    #[test]
+    fn a_picture_is_drawn_once_a_size_and_the_last_shows_until_the_next_is() {
+        let (asked, asks) = mpsc::sync_channel(8);
+        let (tell, told) = mpsc::channel();
+        let figure = Figure::new(egui::vec2(20.0, 10.0), "", "", Slow(asked, Mutex::new(told)));
+        let ctx = Context::default();
+        let wait = Duration::from_secs(10);
+        let until = |size: Vec2, wanted: &dyn Fn(&Look) -> bool| {
+            let start = std::time::Instant::now();
+            loop {
+                let look = figure.look(&ctx, size);
+                if wanted(&look) {
+                    return look;
+                }
+                assert!(start.elapsed() < wait, "{look:?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let ready = |look: &Look| matches!(look, Look::Ready(_));
+        let size = egui::vec2(20.0, 10.0);
+        assert_eq!(figure.look(&ctx, size), Look::Waiting);
+        assert_eq!(asks.recv_timeout(wait), Ok([20, 10]));
+        // It is asked for once, however often it is looked at meanwhile.
+        assert_eq!(figure.look(&ctx, size), Look::Waiting);
+        tell.send(Ok(())).unwrap();
+        let first = until(size, &ready);
+        assert!(asks.try_recv().is_err());
+        // At another size, what there is shows until that is drawn.
+        let larger = egui::vec2(40.0, 20.0);
+        assert_eq!(figure.look(&ctx, larger), first);
+        assert_eq!(asks.recv_timeout(wait), Ok([40, 20]));
+        tell.send(Ok(())).unwrap();
+        until(larger, &|look| ready(look) && *look != first);
+        // One that fails, or goes wrong, says so, and is not asked again.
+        let failed = |look: &Look| matches!(look, Look::Failed(_));
+        figure.look(&ctx, egui::vec2(9.0, 9.0));
+        tell.send(Err("no".into())).unwrap();
+        assert_eq!(until(egui::vec2(9.0, 9.0), &failed), Look::Failed("no".into()));
+        figure.look(&ctx, egui::vec2(13.0, 13.0));
+        tell.send(Ok(())).unwrap();
+        until(egui::vec2(13.0, 13.0), &|look| matches!(look, Look::Failed(why) if why != "no"));
+    }
+    #[test]
+    fn a_figure_is_as_large_as_it_is_and_no_wider_than_its_room() {
+        let figure = Figure::new(egui::vec2(300.0, 100.0), "", "", Slow(mpsc::sync_channel(1).0, Mutex::new(mpsc::channel().1)));
+        assert_eq!(figure.size_within(600.0), egui::vec2(300.0, 100.0));
+        assert_eq!(figure.size_within(150.0), egui::vec2(150.0, 50.0));
+        assert_eq!((figure.rows(600.0, 20.0), figure.rows(150.0, 20.0), figure.rows(600.0, 15.0)), (5, 3, 7));
+    }
+}
+
+/// Where a figure is on a page of rows. Its rows are drawn like any others,
+/// under it: they are blank unless something marks them.
+#[derive(Clone, Debug)]
+pub struct GridFigure {
+    pub figure: Arc<Figure>,
+    /// The page row it starts at: before the page's first where the page
+    /// starts partway through it.
+    pub row: isize,
+    pub rows: usize,
+    /// The columns it has room in.
+    pub column: isize,
+    pub columns: usize,
+    /// Drawn over it, for a selection to show on a picture that covers it.
+    pub tint: Option<Color32>,
+    /// An outline, for the figure the cursor is in.
+    pub outline: Option<Color32>,
+}
+impl GridFigure {
+    pub(crate) fn has_row(&self, row: usize) -> bool {
+        let row = row as isize;
+        row >= self.row && row < self.row + self.rows as isize
+    }
+    /// Draw the part of it in page row `row`, which is drawn at `rect`.
+    pub(crate) fn paint_row(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        row: usize,
+        cell: Vec2,
+        appearance: &crate::Appearance,
+    ) {
+        let ctx = ui.ctx();
+        let pixel = |point: f32| {
+            let scale = ctx.pixels_per_point();
+            (point * scale).round() / scale
+        };
+        let place = egui::Rect::from_min_size(
+            rect.min + egui::vec2(self.column as f32 * cell.x, (self.row - row as isize) as f32 * cell.y),
+            egui::vec2(self.columns as f32 * cell.x, self.rows as f32 * cell.y),
+        );
+        // A pane laid out for other cells has other room than it was given.
+        let mut size = self.figure.size_within(place.width());
+        size *= (place.height() / size.y).min(1.0);
+        let size = egui::vec2(pixel(size.x).max(1.0), pixel(size.y).max(1.0));
+        let at = egui::pos2(pixel(place.left()), pixel(place.center().y - size.y / 2.0));
+        let target = egui::Rect::from_min_size(at, size);
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let say = |text: String| {
+            let palette = &appearance.palette;
+            painter.rect_stroke(
+                target.shrink(0.5),
+                4.0,
+                egui::Stroke::new(1.0, palette.divider.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+            let font = appearance.typography.normal.clone();
+            let galley = painter.layout(text, font, palette.muted, (size.x - 16.0).max(1.0));
+            painter.galley(target.min + egui::vec2(8.0, 4.0), galley, palette.muted);
+        };
+        match self.figure.look(ctx, size) {
+            Look::Ready(texture) => {
+                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                painter.image(texture, target, whole, Color32::WHITE);
+            }
+            // It is there in a moment: say nothing for so short a time.
+            Look::Waiting => {}
+            Look::Failed(error) if self.figure.description.is_empty() => say(error),
+            Look::Failed(error) => say(format!("{}\n{error}", self.figure.description)),
+        }
+        if let Some(tint) = self.tint {
+            painter.rect_filled(target, 0.0, tint.gamma_multiply(0.4));
+        }
+        if let Some(outline) = self.outline {
+            painter.rect_stroke(
+                target.expand(2.0),
+                4.0,
+                egui::Stroke::new(1.5, outline),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}

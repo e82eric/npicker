@@ -271,6 +271,7 @@ impl TextDocument {
         Preview::Grid {
             columns,
             cells,
+            figures: Vec::new(),
             total_rows: self.rows.len(),
             lines: Some(GridLines {
                 starts,
