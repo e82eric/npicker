@@ -53,8 +53,17 @@ pub trait CopyDocument: Send + Sync + 'static {
     fn row_scale(&self, _row: u64) -> f32 {
         1.0
     }
-    /// Whether any row is larger than the text size. A document whose
-    /// `row_scale` is not always 1 must say so: only then is it asked.
+    /// The room under `row`'s text, which is part of the row, as a multiple of
+    /// a text row's height.
+    fn row_space(&self, _row: u64) -> f32 {
+        0.0
+    }
+    /// How tall `row` is, as a multiple of a text row's height.
+    fn row_height(&self, row: u64) -> f32 {
+        self.row_scale(row).max(1.0) + self.row_space(row).max(0.0)
+    }
+    /// Whether any row is taller than a row of text. A document whose
+    /// `row_height` is not always 1 must say so: only then is it asked.
     fn scaled(&self) -> bool {
         false
     }

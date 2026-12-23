@@ -972,7 +972,8 @@ mod yank_paint_tests {
         ]);
         // The pane holds two rows of text and the heading, which is two tall.
         assert_eq!(copy.rows_in_view(4), 3);
-        assert_eq!(copy.row_scales(4), [1.0, 1.0, 2.0, 1.0]);
+        let scales: Vec<f32> = copy.row_sizes(4).iter().map(|size| size.scale).collect();
+        assert_eq!(scales, [1.0, 1.0, 2.0, 1.0]);
         // The row cut off at the pane's end is still numbered.
         assert_eq!(copy.line_numbers(4, crate::picker::PreviewLineNumbers::Absolute, false).len(), 4);
         // Counting four rows from the top would leave the cursor's out of view.
@@ -1297,7 +1298,7 @@ impl PinnedDocument {
             return rows.max(1);
         }
         crate::styled_document::rows_in_view(
-            |y| self.handle.row_scale(y),
+            |y| self.handle.row_height(y),
             self.rows(),
             top,
             rows.max(1),
@@ -1308,14 +1309,14 @@ impl PinnedDocument {
         if !self.scaled() {
             return self.rows().saturating_sub(rows as u64);
         }
-        crate::styled_document::last_page_top(|y| self.handle.row_scale(y), self.rows(), rows)
+        crate::styled_document::last_page_top(|y| self.handle.row_height(y), self.rows(), rows)
     }
     /// Whether rows `top` to `bottom` are wholly in view together in a pane
     /// `rows` text rows tall.
     fn fits(&self, top: u64, bottom: u64, rows: usize) -> bool {
         let count = bottom.saturating_sub(top).saturating_add(1);
         count <= rows as u64 && {
-            let height: f32 = (top..=bottom).map(|y| self.handle.row_scale(y).max(1.0)).sum();
+            let height: f32 = (top..=bottom).map(|y| self.handle.row_height(y)).sum();
             height <= rows as f32 + 0.001
         }
     }
@@ -1520,12 +1521,15 @@ impl PreviewCopyMode {
     /// How large each row from the top of a pane `rows` text rows tall is
     /// drawn, for what is laid out beside them. Empty when every row is
     /// text-sized.
-    pub(crate) fn row_scales(&self, rows: usize) -> Vec<f32> {
+    pub(crate) fn row_sizes(&self, rows: usize) -> Vec<preview::RowSize> {
         if !self.document.scaled() {
             return Vec::new();
         }
         (self.top..self.top.saturating_add(rows as u64).min(self.document.rows()))
-            .map(|y| self.document.handle.row_scale(y))
+            .map(|y| preview::RowSize {
+                scale: self.document.handle.row_scale(y),
+                space: self.document.handle.row_space(y),
+            })
             .collect()
     }
 
@@ -2336,9 +2340,9 @@ impl PreviewCopyMode {
             let spans = preview::row_spans(
                 ui.ctx(),
                 &appearance.typography,
-                cells.chunks(columns).map(preview::row_scale),
+                cells.chunks(columns).map(preview::row_size),
             );
-            for (y, (row_top, row_height)) in spans.into_iter().enumerate() {
+            for (y, span) in spans.into_iter().enumerate() {
                 let absolute = self.top + y as u64;
                 if absolute >= selection.range.start.y && absolute <= selection.range.end.y {
                     // The final characterwise row ends at its selected cell;
@@ -2349,14 +2353,14 @@ impl PreviewCopyMode {
                     let left = if !selection.linewise && absolute == selection.range.start.y {
                         selection.range.start.x.saturating_sub(self.left) as f32
                             * appearance.typography.cell_width.max(1.0)
-                            * preview::row_scale(&cells[y * columns..])
+                            * preview::row_size(&cells[y * columns..]).scale
                     } else {
                         0.0
                     }
                     .min(ui.available_width());
                     let rect = egui::Rect::from_min_size(
-                        origin + egui::vec2(left, row_top),
-                        egui::vec2(ui.available_width() - left, row_height),
+                        origin + egui::vec2(left, span.top),
+                        egui::vec2(ui.available_width() - left, span.height),
                     );
                     painter.rect_filled(rect, 0.0, color);
                 }

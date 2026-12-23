@@ -329,7 +329,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
         assert_eq!(
             lines,
-            ["Title", "", "\u{2022} one", "", "Exited with code 3"]
+            ["Title", "\u{2022} one", "", "Exited with code 3"]
         );
     }
 

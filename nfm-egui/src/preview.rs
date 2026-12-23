@@ -23,9 +23,9 @@ pub struct PreviewCell {
     /// How large the cell is drawn, as a multiple of the text size. The cells
     /// of a row share it: the row is as tall as its first cell.
     pub scale: f32,
-    /// A thin line across the page along the bottom of the cell's row, which
-    /// the cells of a row share as they do its size.
-    pub under: Option<Color32>,
+    /// What is under the text of the cell's row, which the cells of a row
+    /// share as they do its size.
+    pub foot: crate::styled_document::Foot,
 }
 impl Default for PreviewCell {
     fn default() -> Self {
@@ -42,7 +42,7 @@ impl Default for PreviewCell {
             invisible: false,
             faint: false,
             scale: 1.0,
-            under: None,
+            foot: Default::default(),
         }
     }
 }
@@ -431,11 +431,14 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
             // the row that crosses its end is cut off there.
             let mut remaining = rows as f32 * row_height;
             for (y, row) in cells.chunks(*columns).take(rows).enumerate() {
-                let scale = row_scale(row);
+                let size = row_size(row);
+                let scale = size.scale;
+                // The row's text, and with what is under it.
                 let row_height = typography.scaled_preview_row_height(ui.ctx(), scale);
+                let whole = size.height(ui.ctx(), typography);
                 let cell_width = typography.cell_width.max(1.0) * scale;
-                let shown = if remaining + 0.01 >= row_height {
-                    row_height
+                let shown = if remaining + 0.01 >= whole {
+                    whole
                 } else {
                     remaining
                 };
@@ -481,7 +484,7 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
                 }
                 // As wide as the page's cells at the text size, whatever the
                 // row's own size is.
-                if let Some(color) = row.first().and_then(|cell| cell.under) {
+                if let Some(color) = row.first().and_then(|cell| cell.foot.line) {
                     let width = *columns as f32 * typography.cell_width.max(1.0);
                     let bottom = rect.top() + row_height - 1.0;
                     painter.hline(
@@ -546,36 +549,69 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
     }
 }
 
-/// How large a grid row is drawn: the scale of its first cell.
-pub(crate) fn row_scale(row: &[PreviewCell]) -> f32 {
-    row.first()
-        .map_or(1.0, |cell| crate::styled_document::line_scale(cell.scale))
+/// How large a row is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowSize {
+    /// Its text, as a multiple of the text size.
+    pub(crate) scale: f32,
+    /// The room under its text, as a multiple of a text row's height.
+    pub(crate) space: f32,
+}
+impl RowSize {
+    pub(crate) const TEXT: Self = Self {
+        scale: 1.0,
+        space: 0.0,
+    };
+    /// How tall the row is, in points.
+    fn height(self, ctx: &Context, typography: &crate::appearance::Typography) -> f32 {
+        typography.scaled_preview_row_height(ctx, self.scale + self.space)
+    }
+}
+/// Where a row is in a pane, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowSpan {
+    /// How far it starts below the pane's top.
+    pub(crate) top: f32,
+    /// How tall its text is.
+    pub(crate) text: f32,
+    /// How tall it is, with what is under its text.
+    pub(crate) height: f32,
 }
 
-/// The scale of each of a grid's rows, at most `rows` of them.
-pub(crate) fn row_scales(preview: &Preview, rows: usize) -> Vec<f32> {
+/// How large a grid row is, which its first cell says.
+pub(crate) fn row_size(row: &[PreviewCell]) -> RowSize {
+    row.first().map_or(RowSize::TEXT, |cell| RowSize {
+        scale: crate::styled_document::line_scale(cell.scale),
+        space: crate::styled_document::row_space(cell.foot.space),
+    })
+}
+
+/// The size of each of a grid's rows, at most `rows` of them.
+pub(crate) fn row_sizes(preview: &Preview, rows: usize) -> Vec<RowSize> {
     match preview {
         Preview::Grid { columns, cells, .. } if *columns > 0 => {
-            cells.chunks(*columns).take(rows).map(row_scale).collect()
+            cells.chunks(*columns).take(rows).map(row_size).collect()
         }
         _ => Vec::new(),
     }
 }
 
-/// Where rows drawn at `scales` start below the top of a pane, and how tall
-/// each is, as `paint` lays them out.
+/// Where rows of `sizes` are in a pane, as `paint` lays them out.
 pub(crate) fn row_spans(
     ctx: &Context,
     typography: &crate::appearance::Typography,
-    scales: impl IntoIterator<Item = f32>,
-) -> Vec<(f32, f32)> {
+    sizes: impl IntoIterator<Item = RowSize>,
+) -> Vec<RowSpan> {
     let mut top = 0.0;
-    scales
+    sizes
         .into_iter()
-        .map(|scale| {
-            let height = typography.scaled_preview_row_height(ctx, scale);
-            let span = (top, height);
-            top += height;
+        .map(|size| {
+            let span = RowSpan {
+                top,
+                text: typography.scaled_preview_row_height(ctx, size.scale),
+                height: size.height(ctx, typography),
+            };
+            top += span.height;
             span
         })
         .collect()
@@ -672,8 +708,19 @@ mod tests {
         assert!((drawn[1].2 - drawn[0].2 - 2.0 * width).abs() < 0.01);
         assert!((drawn[3].2 - drawn[2].2 - width).abs() < 0.01);
         assert!((drawn[2].3 - drawn[0].3 - 2.0 * line).abs() < 0.01);
-        let spans = row_spans(&ctx, &appearance.typography, [2.0, 1.0]);
-        assert_eq!(spans, [(0.0, 2.0 * line), (2.0 * line, line)]);
+        let heading = RowSize {
+            scale: 2.0,
+            space: 1.0,
+        };
+        let spans = row_spans(&ctx, &appearance.typography, [heading, RowSize::TEXT]);
+        let span = |top, text, height| RowSpan { top, text, height };
+        assert_eq!(
+            spans,
+            [
+                span(0.0, 2.0 * line, 3.0 * line),
+                span(3.0 * line, line, line)
+            ]
+        );
     }
     #[test]
     fn image_texture_is_uploaded_once_and_grid_rows_are_limited() {

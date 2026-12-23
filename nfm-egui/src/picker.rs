@@ -384,7 +384,7 @@ fn paint_line_numbers(
     ui: &egui::Ui,
     rect: egui::Rect,
     numbers: &[Option<crate::preview_copy::GutterNumber>],
-    scales: &[f32],
+    sizes: &[preview::RowSize],
     appearance: &Appearance,
 ) {
     let typography = &appearance.typography;
@@ -393,7 +393,7 @@ fn paint_line_numbers(
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     // Rows drawn larger than the text, such as headings, are taller: a
     // number is centered beside its row, at the text size.
-    let spans = preview::row_spans(ui.ctx(), typography, scales.iter().copied());
+    let spans = preview::row_spans(ui.ctx(), typography, sizes.iter().copied());
     for (y, number) in numbers.iter().enumerate() {
         let Some(number) = number else {
             continue;
@@ -404,10 +404,10 @@ fn paint_line_numbers(
             (typography.normal.clone(), appearance.palette.muted)
         };
         let y = match (spans.get(y), spans.last()) {
-            (Some((top, height)), _) => rect.top() + top + height / 2.0,
+            (Some(span), _) => rect.top() + span.top + span.text / 2.0,
             // Past the rows whose sizes are known, rows are text-sized.
-            (None, Some((top, height))) => {
-                rect.top() + top + height + (y - spans.len()) as f32 * row_height + row_height / 2.0
+            (None, Some(last)) => {
+                rect.top() + last.top + last.height + (y - spans.len()) as f32 * row_height + row_height / 2.0
             }
             (None, None) => rect.top() + (y as f32 + 0.5) * row_height,
         };
@@ -2375,12 +2375,12 @@ where
                         |ui| self.preview_content_ui(ui, appearance, style),
                     )
                     .inner;
-                let scales = self.preview_row_scales();
+                let sizes = self.preview_row_sizes();
                 paint_line_numbers(
                     ui,
                     egui::Rect::from_min_size(origin, egui::vec2(gutter_width, height)),
                     &numbers,
-                    &scales,
+                    &sizes,
                     appearance,
                 );
                 if self.preview_gutter_columns() != gutter_columns {
@@ -2404,18 +2404,18 @@ where
     }
     /// How large each row of the displayed preview is drawn, from its top.
     /// Empty when every row is text-sized.
-    fn preview_row_scales(&self) -> Vec<f32> {
+    fn preview_row_sizes(&self) -> Vec<preview::RowSize> {
         let rows = self.visible_preview_rows;
         if let Some(copy) = &self.preview_viewport {
-            return copy.row_scales(rows);
+            return copy.row_sizes(rows);
         }
         match self.preview.as_ref().and_then(|p| p.document.as_ref()) {
             Some(Ok(document)) => {
-                let scales = preview::row_scales(document, rows);
-                if scales.iter().all(|scale| *scale == 1.0) {
+                let sizes = preview::row_sizes(document, rows);
+                if sizes.iter().all(|size| *size == preview::RowSize::TEXT) {
                     Vec::new()
                 } else {
-                    scales
+                    sizes
                 }
             }
             _ => Vec::new(),

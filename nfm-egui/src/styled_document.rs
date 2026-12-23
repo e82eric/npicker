@@ -68,9 +68,17 @@ pub struct LineFormat {
     /// is not the line's text: it is neither searched nor copied. A pane too
     /// narrow to leave text room beside it leaves it out.
     pub hang: Vec<(String, Style)>,
-    /// A thin line in this color across the pane, along the bottom of the
-    /// line's last row, as under a heading. It takes no row of its own.
-    pub under: Option<egui::Color32>,
+    /// What is under the line's last row, as under a heading.
+    pub foot: Foot,
+}
+/// What a row has under its text, as part of the row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Foot {
+    /// A thin line in this color across the pane, along the text's bottom.
+    pub line: Option<egui::Color32>,
+    /// The room left below that, as a multiple of a text row's height: the
+    /// row is that much taller.
+    pub space: f32,
 }
 /// The start of a line's rows after its first, and how the line wraps.
 #[derive(PartialEq)]
@@ -89,8 +97,8 @@ pub struct DocumentBuilder {
     column_maps: Vec<ColumnMap>,
     fills: Vec<Option<Style>>,
     scales: Vec<f32>,
-    /// The lines with a line drawn under them, in order; see `LineFormat`.
-    unders: Vec<(usize, egui::Color32)>,
+    /// The lines with something under them, in order.
+    feet: Vec<(usize, Foot)>,
     /// Each line's hang, one more than its index in `hangs`; zero, or a line
     /// past the end, has none. Only as long as the last line with one.
     line_hangs: Vec<u32>,
@@ -113,6 +121,14 @@ pub(crate) fn line_scale(scale: f32) -> f32 {
         1.0
     }
 }
+/// The room under a row's text, as a multiple of a text row's height.
+pub(crate) fn row_space(space: f32) -> f32 {
+    if space.is_finite() {
+        space.clamp(0.0, MAX_LINE_SCALE)
+    } else {
+        0.0
+    }
+}
 /// The cells a row of a line drawn at `scale` holds, in a pane `columns`
 /// cells wide at the text size.
 fn scaled_columns(columns: usize, scale: f32) -> usize {
@@ -125,16 +141,16 @@ fn scaled_columns(columns: usize, scale: f32) -> usize {
 /// Rounding in a sum of row heights never costs a row.
 const ROW_SLACK: f32 = 0.001;
 /// How many of the rows from `top` are wholly in view in a pane `rows` rows
-/// tall at the text size, where row `y` is `scale(y)` times as tall. Rows
+/// tall at the text size, where row `y` is `height(y)` times as tall. Rows
 /// past the last, `total` on, count as text rows, so a pane of text rows
 /// holds `rows` wherever it is. At least one.
-pub fn rows_in_view(scale: impl Fn(u64) -> f32, total: u64, top: u64, rows: usize) -> usize {
-    let mut height = 0.0;
+pub fn rows_in_view(height: impl Fn(u64) -> f32, total: u64, top: u64, rows: usize) -> usize {
+    let mut filled = 0.0;
     let mut count = 0;
     while count < rows {
         let y = top.saturating_add(count as u64);
-        height += if y < total { line_scale(scale(y)) } else { 1.0 };
-        if height > rows as f32 + ROW_SLACK {
+        filled += if y < total { height(y).max(1.0) } else { 1.0 };
+        if filled > rows as f32 + ROW_SLACK {
             break;
         }
         count += 1;
@@ -143,13 +159,13 @@ pub fn rows_in_view(scale: impl Fn(u64) -> f32, total: u64, top: u64, rows: usiz
 }
 /// The first row of the last page: the earliest row from which every row to
 /// the end is wholly in view in a pane `rows` rows tall at the text size.
-pub fn last_page_top(scale: impl Fn(u64) -> f32, total: u64, rows: usize) -> u64 {
-    let mut height = 0.0;
+pub fn last_page_top(height: impl Fn(u64) -> f32, total: u64, rows: usize) -> u64 {
+    let mut filled = 0.0;
     let mut top = total;
     while top > 0 {
-        height += line_scale(scale(top - 1));
+        filled += height(top - 1).max(1.0);
         // The last row is shown even where it is taller than the pane.
-        if height > rows as f32 + ROW_SLACK && top < total {
+        if filled > rows as f32 + ROW_SLACK && top < total {
             break;
         }
         top -= 1;
@@ -166,7 +182,7 @@ impl Default for DocumentBuilder {
             column_maps: Vec::new(),
             fills: Vec::new(),
             scales: Vec::new(),
-            unders: Vec::new(),
+            feet: Vec::new(),
             line_hangs: Vec::new(),
             hangs: Vec::new(),
             figures: Vec::new(),
@@ -253,8 +269,9 @@ impl DocumentBuilder {
         }
         let line = self.lines.len();
         self.push(text, columns, false, styles, format.fill, format.scale, hang)?;
-        if let Some(color) = format.under {
-            self.unders.push((line, color));
+        if format.foot != Foot::default() {
+            let space = row_space(format.foot.space);
+            self.feet.push((line, Foot { space, ..format.foot }));
         }
         Ok(())
     }
@@ -392,7 +409,7 @@ impl DocumentBuilder {
             column_maps: self.column_maps,
             fills: self.fills,
             scales: self.scales,
-            unders: self.unders,
+            feet: self.feet,
             line_hangs: self.line_hangs,
             hangs: self.hangs,
             figures: self.figures,
@@ -417,8 +434,8 @@ pub struct StyledDocument {
     fills: Vec<Option<Style>>,
     /// Each line's size, as a multiple of the text size.
     scales: Vec<f32>,
-    /// See `DocumentBuilder::unders`.
-    unders: Vec<(usize, egui::Color32)>,
+    /// See `DocumentBuilder::feet`.
+    feet: Vec<(usize, Foot)>,
     /// See `DocumentBuilder::line_hangs`.
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
@@ -560,7 +577,7 @@ impl StyledDocument {
         }
         let mut figures = Vec::with_capacity(self.figures.len());
         let mut next_figure = self.figures.iter().peekable();
-        let mut next_under = self.unders.iter().peekable();
+        let mut next_foot = self.feet.iter().peekable();
         let mut rows = Vec::new();
         let mut line_rows = Vec::with_capacity(self.lines.len());
         let mut scaled = false;
@@ -609,7 +626,7 @@ impl StyledDocument {
                         scale,
                         hang,
                         blank: false,
-                        under: None,
+                        foot: Foot::default(),
                     });
                     start = range.start + end;
                     hang = hang_id;
@@ -636,7 +653,7 @@ impl StyledDocument {
                 scale,
                 hang,
                 blank: false,
-                under: None,
+                foot: Foot::default(),
             });
             if let Some((_, figure)) = next_figure.next_if(|(at, _)| *at == line) {
                 let first = line_rows[line];
@@ -654,7 +671,7 @@ impl StyledDocument {
                         scale,
                         hang: hang_id,
                         blank: true,
-                        under: None,
+                        foot: Foot::default(),
                     });
                 }
                 figures.push(PlacedFigure {
@@ -663,8 +680,9 @@ impl StyledDocument {
                     columns: hang_width..columns,
                 });
             }
-            if let Some((_, color)) = next_under.next_if(|(at, _)| *at == line) {
-                rows.last_mut().expect("the line has a row").under = Some(*color);
+            if let Some((_, foot)) = next_foot.next_if(|(at, _)| *at == line) {
+                rows.last_mut().expect("the line has a row").foot = *foot;
+                scaled |= foot.space != 0.0;
             }
         }
         static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -778,8 +796,8 @@ struct LayoutRow {
     scale: f32,
     /// A row a figure's line goes on for, past its text.
     blank: bool,
-    /// The line along the row's bottom; see `LineFormat::under`.
-    under: Option<egui::Color32>,
+    /// What is under the row's text, which makes the row taller.
+    foot: Foot,
 }
 /// Where a layout has a figure: its line's rows, and the columns past the
 /// line's hang.
@@ -795,7 +813,7 @@ pub struct DocumentLayout {
     line_rows: Vec<usize>,
     /// From the top down.
     figures: Vec<PlacedFigure>,
-    /// Whether any row is drawn larger than the text size.
+    /// Whether any row is taller than a row of text.
     scaled: bool,
     revision: u64,
     /// Set for plain-text layouts; see `StyledDocument::text_layout`.
@@ -818,7 +836,7 @@ impl DocumentLayout {
         if !self.scaled {
             return self.rows.len().saturating_sub(rows);
         }
-        last_page_top(|y| self.scale_of(y), self.rows.len() as u64, rows) as usize
+        last_page_top(|y| self.scale_of(y) + self.space_of(y), self.rows.len() as u64, rows) as usize
     }
     /// How many rows from `top` are wholly in view in a pane `rows` rows tall
     /// at the text size; see `rows_in_view`.
@@ -826,7 +844,7 @@ impl DocumentLayout {
         if !self.scaled {
             return rows.max(1);
         }
-        rows_in_view(|y| self.scale_of(y), self.rows.len() as u64, top as u64, rows)
+        rows_in_view(|y| self.scale_of(y) + self.space_of(y), self.rows.len() as u64, top as u64, rows)
     }
     /// The figures of rows `rows`, wholly or in part.
     fn figures_in(&self, rows: Range<usize>) -> &[PlacedFigure] {
@@ -845,6 +863,9 @@ impl DocumentLayout {
     }
     fn scale_of(&self, row: u64) -> f32 {
         self.rows.get(row as usize).map_or(1.0, |row| row.scale)
+    }
+    fn space_of(&self, row: u64) -> f32 {
+        self.rows.get(row as usize).map_or(0.0, |row| row.foot.space)
     }
     /// The cells row `y` holds: fewer than the layout's where it is larger.
     fn row_columns(&self, y: usize) -> usize {
@@ -957,7 +978,7 @@ impl DocumentLayout {
             for (text, style) in self.hang_cells(row) {
                 let mut cell = styled_cell(*style, text, foreground, background);
                 cell.scale = row.scale;
-                cell.under = row.under;
+                cell.foot = row.foot;
                 apply_highlight(&mut cell, x, y, highlight);
                 cells.push(cell);
                 x += 1;
@@ -985,7 +1006,7 @@ impl DocumentLayout {
                         background,
                     );
                     cell.scale = row.scale;
-                    cell.under = row.under;
+                    cell.foot = row.foot;
                     apply_highlight(&mut cell, x + spacer, y, highlight);
                     cells.push(cell);
                 }
@@ -995,7 +1016,7 @@ impl DocumentLayout {
             while x < self.columns {
                 let mut cell = styled_cell(fill, " ", foreground, background);
                 cell.scale = row.scale;
-                cell.under = row.under;
+                cell.foot = row.foot;
                 apply_highlight(&mut cell, x, y, highlight);
                 cells.push(cell);
                 x += 1;
@@ -1045,7 +1066,7 @@ fn styled_cell(style: Style, text: &str, fg: egui::Color32, bg: egui::Color32) -
         faint: style.flags & 32 != 0,
         underline: style.underline,
         scale: 1.0,
-        under: None,
+        foot: Foot::default(),
     }
 }
 fn apply_highlight(
@@ -1099,6 +1120,9 @@ impl CopyDocument for DocumentLayout {
     }
     fn row_scale(&self, row: u64) -> f32 {
         self.scale_of(row)
+    }
+    fn row_space(&self, row: u64) -> f32 {
+        self.space_of(row)
     }
     fn scaled(&self) -> bool {
         self.scaled
@@ -1255,6 +1279,9 @@ impl CopyDocument for SelectedDocument {
     }
     fn row_scale(&self, row: u64) -> f32 {
         self.layout.scale_of(row)
+    }
+    fn row_space(&self, row: u64) -> f32 {
+        self.layout.space_of(row)
     }
     fn scaled(&self) -> bool {
         self.layout.scaled
@@ -1629,6 +1656,28 @@ mod tests {
             .unwrap();
         assert!(!plain.scaled());
         assert_eq!((plain.rows_in_view(2, 2), plain.last_page_top(2)), (2, 1));
+    }
+    #[test]
+    fn the_room_under_a_row_makes_it_taller_and_its_cells_no_wider() {
+        let foot = Foot {
+            line: None,
+            space: 0.5,
+        };
+        let format = LineFormat {
+            foot,
+            ..LineFormat::default()
+        };
+        let mut builder = DocumentBuilder::default();
+        for format in [&format, &LineFormat::default(), &format, &LineFormat::default()] {
+            builder.push_line("abcdef", &[0, 1, 2, 3, 4, 5], &[], format).unwrap();
+        }
+        let layout = builder.finish().layout(4, &Cancellation::test()).unwrap();
+        // Each line takes two rows, and has its room under the last.
+        let heights: Vec<f32> = (0..8).map(|row| layout.row_height(row)).collect();
+        assert_eq!(heights, [1.0, 1.5, 1.0, 1.0, 1.0, 1.5, 1.0, 1.0]);
+        assert!(layout.scaled());
+        assert_eq!((layout.rows_in_view(0, 4), layout.rows_in_view(2, 4)), (3, 3));
+        assert_eq!((layout.last_page_top(4), layout.last_page_top(2)), (5, 6));
     }
     #[test]
     fn words_stay_whole_and_later_rows_hang_under_the_first() {

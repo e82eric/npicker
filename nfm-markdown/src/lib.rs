@@ -4,7 +4,8 @@
 use nfm_egui::egui::Color32;
 use nfm_egui::figure::Figure;
 use nfm_egui::styled_document::{
-    ColumnStyleRun, DocumentBuilder, DocumentRange, LineFormat, Position, Style, StyledDocument,
+    ColumnStyleRun, DocumentBuilder, DocumentRange, Foot, LineFormat, Position, Style,
+    StyledDocument,
 };
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -22,6 +23,9 @@ pub const STRIKE: u8 = 4;
 pub const FAINT: u8 = 32;
 /// Text that is there to be found and is not seen, as a figure's is.
 const INVISIBLE: u8 = 16;
+/// The room under a heading, in rows of text: less than the blank row between
+/// other blocks, so it is nearer what it is the heading of than what is above.
+const HEADING_SPACE: f32 = 0.5;
 
 /// Colors for markdown; `None` uses the preview's text color.
 #[derive(Clone, Debug)]
@@ -66,7 +70,7 @@ impl Default for Theme {
                 Color32::from_rgb(0x83, 0xa5, 0x98),
                 Color32::from_rgb(0x8e, 0xc0, 0x7c),
             ],
-            heading_scales: vec![2.0, 1.5, 1.25],
+            heading_scales: vec![1.5, 1.2],
             heading_line: Some(Color32::from_rgb(0x66, 0x5c, 0x54)),
             code: Color32::from_rgb(0xfe, 0x80, 0x19),
             code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
@@ -129,10 +133,9 @@ impl DocumentWriter {
     pub fn set_scale(&mut self, scale: f32) {
         self.format.scale = scale;
     }
-    /// Draws a thin line in `color` across the pane under each of the lines
-    /// ended from here, in the line's own last row.
-    pub fn set_under(&mut self, color: Option<Color32>) {
-        self.format.under = color;
+    /// What the lines ended from here have under them, in their own last row.
+    pub fn set_foot(&mut self, foot: Foot) {
+        self.format.foot = foot;
     }
     /// Appends `text` to the current line; tabs become spaces and line breaks are
     /// dropped.
@@ -343,6 +346,9 @@ struct Markdown<'a> {
     /// A blank line is owed before the next line, with the bars of the
     /// quotes that line is in.
     gap: bool,
+    /// The last line is a heading with its own room under it, which the next
+    /// block has in place of the blank line.
+    headed: bool,
     /// Inside an HTML comment, which can end in a later piece of HTML.
     comment: bool,
     /// Inside a front matter block.
@@ -381,6 +387,7 @@ impl<'a> Markdown<'a> {
             marker: None,
             table: None,
             gap: false,
+            headed: false,
             comment: false,
             metadata: false,
             term: false,
@@ -425,7 +432,8 @@ impl<'a> Markdown<'a> {
                 .copied();
             // The levels past the sizes and colors are told apart by weight.
             style.flags |= match level {
-                HeadingLevel::H5 => BOLD | ITALIC,
+                HeadingLevel::H4 => BOLD | ITALIC,
+                HeadingLevel::H5 => ITALIC,
                 HeadingLevel::H6 => BOLD | FAINT,
                 _ => BOLD,
             };
@@ -502,12 +510,9 @@ impl<'a> Markdown<'a> {
         self.out.set_hang(Vec::new());
         self.out.set_word_wrap(true);
         self.out.set_fill(None);
-        if std::mem::take(&mut self.gap) && self.out.lines > 0 {
-            let quoted = self
-                .blocks
-                .iter()
-                .any(|block| matches!(block, Block::Quote { .. }));
-            if quoted {
+        let headed = std::mem::take(&mut self.headed);
+        if std::mem::take(&mut self.gap) && !headed && self.out.lines > 0 {
+            if self.quoted() {
                 // The quote's bar runs through the gap.
                 for (text, style) in &indent {
                     self.out.push(text, *style);
@@ -562,9 +567,16 @@ impl<'a> Markdown<'a> {
     }
 
     /// Ends the block being written, leaving a blank line before the next.
+    fn quoted(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, Block::Quote { .. }))
+    }
+
     fn end_block(&mut self) {
         self.out.finish_line();
         self.gap = true;
+        self.headed = false;
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -837,11 +849,13 @@ impl<'a> Markdown<'a> {
                 let scale = self.theme.heading_scales.get(level as usize - 1).copied();
                 self.begin_line();
                 self.out.set_scale(scale.unwrap_or(1.0));
-                self.out.set_under(
-                    self.theme
+                self.out.set_foot(Foot {
+                    line: self
+                        .theme
                         .heading_line
                         .filter(|_| matches!(level, HeadingLevel::H1 | HeadingLevel::H2)),
-                );
+                    space: if self.quoted() { 0.0 } else { HEADING_SPACE },
+                });
             }
             Tag::BlockQuote(kind) => {
                 self.out.finish_line();
@@ -1006,9 +1020,13 @@ impl<'a> Markdown<'a> {
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.end_block(),
             TagEnd::Heading(_) => {
                 self.heading = None;
+                // Its own room is under it, and no blank row. A quote's bar
+                // would have a break in that, and runs through a blank row.
+                let roomy = !self.out.current.is_empty() && !self.quoted();
                 self.end_block();
+                self.headed = roomy;
                 self.out.set_scale(1.0);
-                self.out.set_under(None);
+                self.out.set_foot(Foot::default());
             }
             TagEnd::BlockQuote(_) => {
                 self.out.finish_line();
@@ -1248,7 +1266,7 @@ mod tests {
     fn blocks_are_separated_and_inline_text_joins() {
         assert_eq!(
             lines("# Title\n\nSome *text*\nwrapped `code`.\n\nNext."),
-            ["Title", "", "Some text wrapped code.", "", "Next.", ""]
+            ["Title", "Some text wrapped code.", "", "Next.", ""]
         );
     }
 
@@ -1293,7 +1311,7 @@ mod tests {
         assert_eq!(heading, "Head");
         assert_eq!(style.foreground, Some(theme.headings[1]));
         assert_eq!(style.flags, BOLD);
-        let body: Vec<_> = rows[2]
+        let body: Vec<_> = rows[1]
             .iter()
             .map(|(text, style)| (text.as_str(), style.flags, style.foreground))
             .collect();
@@ -1320,18 +1338,78 @@ mod tests {
                 .finish()
                 .layout(80, &nfm_egui::Cancellation::never())
                 .unwrap();
-            // Rows: a heading and a blank line for each level, then the text.
-            (0..9).map(|row| layout.row_scale(row)).collect()
+            // Rows: the headings, each with a blank row above it but the
+            // first, then the text and the blank row at the end.
+            assert_eq!(layout.total_rows(), 9);
+            (0..9).step_by(2).map(|row| layout.row_scale(row)).collect()
         };
         assert_eq!(
             scales(&Theme::default()),
-            [2.0, 1.0, 1.5, 1.0, 1.25, 1.0, 1.0, 1.0, 1.0]
+            [1.5, 1.2, 1.0, 1.0, 1.0]
         );
         let flat = Theme {
             heading_scales: Vec::new(),
             ..Theme::default()
         };
-        assert_eq!(scales(&flat), [1.0; 9]);
+        assert_eq!(scales(&flat), [1.0; 5]);
+    }
+
+    /// Each row's text and how tall it is.
+    fn heights(markdown: &str) -> Vec<(String, f32)> {
+        use nfm_egui::copy_document::CopyDocument;
+        let mut writer = DocumentWriter::default();
+        writer.markdown(markdown, &Theme::default());
+        let layout = writer
+            .finish()
+            .layout(40, &nfm_egui::Cancellation::never())
+            .unwrap();
+        (0..layout.total_rows() as u64)
+            .map(|row| {
+                let text = layout.text_row(row).unwrap().unwrap().text.text;
+                (text.trim().to_string(), layout.row_height(row))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_heading_has_its_own_room_under_it_and_a_blank_row_above() {
+        let row = |text: &str, height: f32| (text.to_string(), height);
+        assert_eq!(
+            heights("above\n\n## Two\n\nbelow\n\nnext"),
+            [
+                row("above", 1.0),
+                row("", 1.0),
+                row("Two", 1.2 + HEADING_SPACE),
+                row("below", 1.0),
+                row("", 1.0),
+                row("next", 1.0),
+                row("", 1.0),
+            ]
+        );
+        // Whatever block follows it, and a document ends with a blank row.
+        for block in ["- a", "> a", "```\na\n```", "|a|\n|-|", "<b>a</b>", "[^1]: a", "a\n: b"] {
+            let rows = heights(&format!("## Two\n\n{block}"));
+            assert_eq!(rows[0], row("Two", 1.2 + HEADING_SPACE), "{block}");
+            assert_ne!(rows[1].0, "", "{block}");
+        }
+        // The rule, which has no text, and the blank row at the end.
+        assert_eq!(heights("## Two\n\n---").len(), 3);
+        assert_eq!(heights("# One")[1], row("", 1.0));
+        // A quote's bar runs on through a blank row.
+        assert_eq!(
+            heights("> ## Two\n>\n> below"),
+            [row("│ Two", 1.2), row("│", 1.0), row("│ below", 1.0), row("", 1.0)]
+        );
+        // One with no text is no row, and what is around it stays apart.
+        assert_eq!(
+            heights("above\n\n##\n\nbelow"),
+            [
+                row("above", 1.0),
+                row("", 1.0),
+                row("below", 1.0),
+                row("", 1.0),
+            ]
+        );
     }
 
     #[test]
@@ -1354,14 +1432,14 @@ mod tests {
                 .chunks(10)
                 .map(|row| {
                     let text: String = row.iter().map(|cell| cell.text.as_str()).collect();
-                    assert!(row.iter().all(|cell| cell.under == row[0].under));
-                    (text.trim().to_string(), row[0].under.is_some(), row[0].underline)
+                    assert!(row.iter().all(|cell| cell.foot == row[0].foot));
+                    (text.trim().to_string(), row[0].foot.line.is_some(), row[0].underline)
                 })
                 .filter(|(text, _, _)| !text.is_empty())
                 .collect()
         };
         let row = |text: &str, under, underline| (text.to_string(), under, underline);
-        // The first heading is twice the text size, so it takes two rows.
+        // The first heading's text is larger, so it takes two rows.
         assert_eq!(
             rows(&Theme::default()),
             [
@@ -1625,8 +1703,9 @@ mod tests {
     #[test]
     fn deeper_headings_differ_by_weight() {
         let flags = |markdown: &str| written(markdown).rows[0][0].1.flags;
-        assert_eq!(flags("#### Four"), BOLD);
-        assert_eq!(flags("##### Five"), BOLD | ITALIC);
+        assert_eq!(flags("### Three"), BOLD);
+        assert_eq!(flags("#### Four"), BOLD | ITALIC);
+        assert_eq!(flags("##### Five"), ITALIC);
         assert_eq!(flags("###### Six"), BOLD | FAINT);
     }
 
