@@ -32,6 +32,9 @@ pub struct Theme {
     /// Heading sizes by level, as multiples of the text size. Deeper levels
     /// are the text size; empty leaves every heading at it.
     pub heading_scales: Vec<f32>,
+    /// The line across the pane under a heading of the first two levels.
+    /// `None` underlines the first level's text instead.
+    pub heading_line: Option<Color32>,
     /// Inline code, and fenced code that isn't highlighted.
     pub code: Color32,
     pub code_background: Option<Color32>,
@@ -64,6 +67,7 @@ impl Default for Theme {
                 Color32::from_rgb(0x8e, 0xc0, 0x7c),
             ],
             heading_scales: vec![2.0, 1.5, 1.25],
+            heading_line: Some(Color32::from_rgb(0x66, 0x5c, 0x54)),
             code: Color32::from_rgb(0xfe, 0x80, 0x19),
             code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
             inline_code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
@@ -124,6 +128,11 @@ impl DocumentWriter {
     /// 1 is the text size.
     pub fn set_scale(&mut self, scale: f32) {
         self.format.scale = scale;
+    }
+    /// Draws a thin line in `color` across the pane under each of the lines
+    /// ended from here, in the line's own last row.
+    pub fn set_under(&mut self, color: Option<Color32>) {
+        self.format.under = color;
     }
     /// Appends `text` to the current line; tabs become spaces and line breaks are
     /// dropped.
@@ -420,7 +429,8 @@ impl<'a> Markdown<'a> {
                 HeadingLevel::H6 => BOLD | FAINT,
                 _ => BOLD,
             };
-            style.underline = level == HeadingLevel::H1;
+            style.underline =
+                level == HeadingLevel::H1 && self.theme.heading_line.is_none();
         } else if !self.links.is_empty() {
             style.foreground = Some(self.theme.link);
             style.underline = true;
@@ -827,6 +837,11 @@ impl<'a> Markdown<'a> {
                 let scale = self.theme.heading_scales.get(level as usize - 1).copied();
                 self.begin_line();
                 self.out.set_scale(scale.unwrap_or(1.0));
+                self.out.set_under(
+                    self.theme
+                        .heading_line
+                        .filter(|_| matches!(level, HeadingLevel::H1 | HeadingLevel::H2)),
+                );
             }
             Tag::BlockQuote(kind) => {
                 self.out.finish_line();
@@ -993,6 +1008,7 @@ impl<'a> Markdown<'a> {
                 self.heading = None;
                 self.end_block();
                 self.out.set_scale(1.0);
+                self.out.set_under(None);
             }
             TagEnd::BlockQuote(_) => {
                 self.out.finish_line();
@@ -1316,6 +1332,60 @@ mod tests {
             ..Theme::default()
         };
         assert_eq!(scales(&flat), [1.0; 9]);
+    }
+
+    #[test]
+    fn the_first_two_levels_have_a_line_under_their_last_row() {
+        use nfm_egui::copy_document::CopyDocument;
+        let rows = |theme: &Theme| -> Vec<(String, bool, bool)> {
+            let mut writer = DocumentWriter::default();
+            writer.markdown("# One two\n\n## Two\n\n### Three\n\ntext", theme);
+            let layout = writer
+                .finish()
+                .layout(10, &nfm_egui::Cancellation::never())
+                .unwrap();
+            let appearance = nfm_egui::Appearance::default();
+            let nfm_egui::Preview::Grid { cells, .. } =
+                layout.viewport(0, 9, &appearance).unwrap()
+            else {
+                panic!("layouts page as grids");
+            };
+            cells
+                .chunks(10)
+                .map(|row| {
+                    let text: String = row.iter().map(|cell| cell.text.as_str()).collect();
+                    assert!(row.iter().all(|cell| cell.under == row[0].under));
+                    (text.trim().to_string(), row[0].under.is_some(), row[0].underline)
+                })
+                .filter(|(text, _, _)| !text.is_empty())
+                .collect()
+        };
+        let row = |text: &str, under, underline| (text.to_string(), under, underline);
+        // The first heading is twice the text size, so it takes two rows.
+        assert_eq!(
+            rows(&Theme::default()),
+            [
+                row("One", false, false),
+                row("two", true, false),
+                row("Two", true, false),
+                row("Three", false, false),
+                row("text", false, false),
+            ]
+        );
+        let without = Theme {
+            heading_line: None,
+            ..Theme::default()
+        };
+        assert_eq!(
+            rows(&without),
+            [
+                row("One", false, true),
+                row("two", false, true),
+                row("Two", false, false),
+                row("Three", false, false),
+                row("text", false, false),
+            ]
+        );
     }
 
     /// The distinct colors on the code line `fn main() {}` fenced as `fence`.

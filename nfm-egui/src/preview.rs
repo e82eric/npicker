@@ -23,6 +23,9 @@ pub struct PreviewCell {
     /// How large the cell is drawn, as a multiple of the text size. The cells
     /// of a row share it: the row is as tall as its first cell.
     pub scale: f32,
+    /// A thin line across the page along the bottom of the cell's row, which
+    /// the cells of a row share as they do its size.
+    pub under: Option<Color32>,
 }
 impl Default for PreviewCell {
     fn default() -> Self {
@@ -39,6 +42,7 @@ impl Default for PreviewCell {
             invisible: false,
             faint: false,
             scale: 1.0,
+            under: None,
         }
     }
 }
@@ -474,6 +478,17 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
                 // the labels of quick select are read on a figure.
                 for figure in figures.iter().filter(|figure| figure.has_row(y)) {
                     figure.paint_row(ui, rect, y, cell, appearance);
+                }
+                // As wide as the page's cells at the text size, whatever the
+                // row's own size is.
+                if let Some(color) = row.first().and_then(|cell| cell.under) {
+                    let width = *columns as f32 * typography.cell_width.max(1.0);
+                    let bottom = rect.top() + row_height - 1.0;
+                    painter.hline(
+                        rect.left()..=rect.left() + width.min(rect.width()),
+                        bottom,
+                        egui::Stroke::new(1.0, color),
+                    );
                 }
                 for (x, cell) in row.iter().enumerate() {
                     let cell_rect = egui::Rect::from_min_size(

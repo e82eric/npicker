@@ -68,6 +68,9 @@ pub struct LineFormat {
     /// is not the line's text: it is neither searched nor copied. A pane too
     /// narrow to leave text room beside it leaves it out.
     pub hang: Vec<(String, Style)>,
+    /// A thin line in this color across the pane, along the bottom of the
+    /// line's last row, as under a heading. It takes no row of its own.
+    pub under: Option<egui::Color32>,
 }
 /// The start of a line's rows after its first, and how the line wraps.
 #[derive(PartialEq)]
@@ -86,6 +89,8 @@ pub struct DocumentBuilder {
     column_maps: Vec<ColumnMap>,
     fills: Vec<Option<Style>>,
     scales: Vec<f32>,
+    /// The lines with a line drawn under them, in order; see `LineFormat`.
+    unders: Vec<(usize, egui::Color32)>,
     /// Each line's hang, one more than its index in `hangs`; zero, or a line
     /// past the end, has none. Only as long as the last line with one.
     line_hangs: Vec<u32>,
@@ -161,6 +166,7 @@ impl Default for DocumentBuilder {
             column_maps: Vec::new(),
             fills: Vec::new(),
             scales: Vec::new(),
+            unders: Vec::new(),
             line_hangs: Vec::new(),
             hangs: Vec::new(),
             figures: Vec::new(),
@@ -245,7 +251,12 @@ impl DocumentBuilder {
             }
             hang = self.hangs.len() as u32;
         }
-        self.push(text, columns, false, styles, format.fill, format.scale, hang)
+        let line = self.lines.len();
+        self.push(text, columns, false, styles, format.fill, format.scale, hang)?;
+        if let Some(color) = format.under {
+            self.unders.push((line, color));
+        }
+        Ok(())
     }
     /// A line that is a figure, in the room its hang leaves. The line has
     /// text as any other has, which a search finds it by, and which is under
@@ -381,6 +392,7 @@ impl DocumentBuilder {
             column_maps: self.column_maps,
             fills: self.fills,
             scales: self.scales,
+            unders: self.unders,
             line_hangs: self.line_hangs,
             hangs: self.hangs,
             figures: self.figures,
@@ -405,6 +417,8 @@ pub struct StyledDocument {
     fills: Vec<Option<Style>>,
     /// Each line's size, as a multiple of the text size.
     scales: Vec<f32>,
+    /// See `DocumentBuilder::unders`.
+    unders: Vec<(usize, egui::Color32)>,
     /// See `DocumentBuilder::line_hangs`.
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
@@ -546,6 +560,7 @@ impl StyledDocument {
         }
         let mut figures = Vec::with_capacity(self.figures.len());
         let mut next_figure = self.figures.iter().peekable();
+        let mut next_under = self.unders.iter().peekable();
         let mut rows = Vec::new();
         let mut line_rows = Vec::with_capacity(self.lines.len());
         let mut scaled = false;
@@ -594,6 +609,7 @@ impl StyledDocument {
                         scale,
                         hang,
                         blank: false,
+                        under: None,
                     });
                     start = range.start + end;
                     hang = hang_id;
@@ -620,6 +636,7 @@ impl StyledDocument {
                 scale,
                 hang,
                 blank: false,
+                under: None,
             });
             if let Some((_, figure)) = next_figure.next_if(|(at, _)| *at == line) {
                 let first = line_rows[line];
@@ -637,6 +654,7 @@ impl StyledDocument {
                         scale,
                         hang: hang_id,
                         blank: true,
+                        under: None,
                     });
                 }
                 figures.push(PlacedFigure {
@@ -644,6 +662,9 @@ impl StyledDocument {
                     rows: first..rows.len(),
                     columns: hang_width..columns,
                 });
+            }
+            if let Some((_, color)) = next_under.next_if(|(at, _)| *at == line) {
+                rows.last_mut().expect("the line has a row").under = Some(*color);
             }
         }
         static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -757,6 +778,8 @@ struct LayoutRow {
     scale: f32,
     /// A row a figure's line goes on for, past its text.
     blank: bool,
+    /// The line along the row's bottom; see `LineFormat::under`.
+    under: Option<egui::Color32>,
 }
 /// Where a layout has a figure: its line's rows, and the columns past the
 /// line's hang.
@@ -934,6 +957,7 @@ impl DocumentLayout {
             for (text, style) in self.hang_cells(row) {
                 let mut cell = styled_cell(*style, text, foreground, background);
                 cell.scale = row.scale;
+                cell.under = row.under;
                 apply_highlight(&mut cell, x, y, highlight);
                 cells.push(cell);
                 x += 1;
@@ -961,6 +985,7 @@ impl DocumentLayout {
                         background,
                     );
                     cell.scale = row.scale;
+                    cell.under = row.under;
                     apply_highlight(&mut cell, x + spacer, y, highlight);
                     cells.push(cell);
                 }
@@ -970,6 +995,7 @@ impl DocumentLayout {
             while x < self.columns {
                 let mut cell = styled_cell(fill, " ", foreground, background);
                 cell.scale = row.scale;
+                cell.under = row.under;
                 apply_highlight(&mut cell, x, y, highlight);
                 cells.push(cell);
                 x += 1;
@@ -1019,6 +1045,7 @@ fn styled_cell(style: Style, text: &str, fg: egui::Color32, bg: egui::Color32) -
         faint: style.flags & 32 != 0,
         underline: style.underline,
         scale: 1.0,
+        under: None,
     }
 }
 fn apply_highlight(
