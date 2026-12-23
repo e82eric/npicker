@@ -109,8 +109,14 @@ impl Figure {
                 Err(error) => (state.shown, state.failed) = (None, Some((size, error))),
             }
         }
-        let have = state.shown.as_ref().is_some_and(|(size, _)| *size == wanted)
-            || state.failed.as_ref().is_some_and(|(size, _)| *size == wanted);
+        let have = state
+            .shown
+            .as_ref()
+            .is_some_and(|(size, _)| *size == wanted)
+            || state
+                .failed
+                .as_ref()
+                .is_some_and(|(size, _)| *size == wanted);
         // One at a time: where the size changes while one is drawn, as a
         // pane is resized, the next is drawn at the size it has then.
         if !have && !state.drawing {
@@ -149,7 +155,9 @@ impl Figure {
     }
 }
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 impl std::fmt::Debug for Figure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -167,7 +175,10 @@ mod tests {
     use std::time::Duration;
 
     /// Tells what size it is asked for, and draws when it is told to.
-    struct Slow(mpsc::SyncSender<[usize; 2]>, Mutex<mpsc::Receiver<Result<(), String>>>);
+    struct Slow(
+        mpsc::SyncSender<[usize; 2]>,
+        Mutex<mpsc::Receiver<Result<(), String>>>,
+    );
     impl Drawing for Slow {
         fn draw(&self, size: [usize; 2]) -> Result<ColorImage, String> {
             self.0.send(size).unwrap();
@@ -180,7 +191,12 @@ mod tests {
     fn a_picture_is_drawn_once_a_size_and_the_last_shows_until_the_next_is() {
         let (asked, asks) = mpsc::sync_channel(8);
         let (tell, told) = mpsc::channel();
-        let figure = Figure::new(egui::vec2(20.0, 10.0), "", "", Slow(asked, Mutex::new(told)));
+        let figure = Figure::new(
+            egui::vec2(20.0, 10.0),
+            "",
+            "",
+            Slow(asked, Mutex::new(told)),
+        );
         let ctx = Context::default();
         let wait = Duration::from_secs(10);
         let until = |size: Vec2, wanted: &dyn Fn(&Look) -> bool| {
@@ -213,17 +229,35 @@ mod tests {
         let failed = |look: &Look| matches!(look, Look::Failed(_));
         figure.look(&ctx, egui::vec2(9.0, 9.0));
         tell.send(Err("no".into())).unwrap();
-        assert_eq!(until(egui::vec2(9.0, 9.0), &failed), Look::Failed("no".into()));
+        assert_eq!(
+            until(egui::vec2(9.0, 9.0), &failed),
+            Look::Failed("no".into())
+        );
         figure.look(&ctx, egui::vec2(13.0, 13.0));
         tell.send(Ok(())).unwrap();
-        until(egui::vec2(13.0, 13.0), &|look| matches!(look, Look::Failed(why) if why != "no"));
+        until(
+            egui::vec2(13.0, 13.0),
+            &|look| matches!(look, Look::Failed(why) if why != "no"),
+        );
     }
     #[test]
     fn a_figure_is_as_large_as_it_is_and_no_wider_than_its_room() {
-        let figure = Figure::new(egui::vec2(300.0, 100.0), "", "", Slow(mpsc::sync_channel(1).0, Mutex::new(mpsc::channel().1)));
+        let figure = Figure::new(
+            egui::vec2(300.0, 100.0),
+            "",
+            "",
+            Slow(mpsc::sync_channel(1).0, Mutex::new(mpsc::channel().1)),
+        );
         assert_eq!(figure.size_within(600.0), egui::vec2(300.0, 100.0));
         assert_eq!(figure.size_within(150.0), egui::vec2(150.0, 50.0));
-        assert_eq!((figure.rows(600.0, 20.0), figure.rows(150.0, 20.0), figure.rows(600.0, 15.0)), (5, 3, 7));
+        assert_eq!(
+            (
+                figure.rows(600.0, 20.0),
+                figure.rows(150.0, 20.0),
+                figure.rows(600.0, 15.0)
+            ),
+            (5, 3, 7)
+        );
     }
 }
 
@@ -264,7 +298,11 @@ impl GridFigure {
             (point * scale).round() / scale
         };
         let place = egui::Rect::from_min_size(
-            rect.min + egui::vec2(self.column as f32 * cell.x, (self.row - row as isize) as f32 * cell.y),
+            rect.min
+                + egui::vec2(
+                    self.column as f32 * cell.x,
+                    (self.row - row as isize) as f32 * cell.y,
+                ),
             egui::vec2(self.columns as f32 * cell.x, self.rows as f32 * cell.y),
         );
         // A pane laid out for other cells has other room than it was given.

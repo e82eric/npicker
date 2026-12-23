@@ -829,6 +829,38 @@ impl DocumentLayout {
             .get(y)
             .map_or(self.columns, |row| scaled_columns(self.columns, row.scale))
     }
+    /// Where `cell` is in `other`, the same document laid out for another
+    /// width: on the row that has what is there, or as far down a figure.
+    pub(crate) fn cell_in(&self, cell: CellPosition, other: &DocumentLayout) -> CellPosition {
+        let y = (cell.y as usize).min(self.rows.len().saturating_sub(1));
+        let Some(row) = self.rows.get(y) else {
+            return cell;
+        };
+        if let Some(at) = self.figures.iter().position(|figure| figure.rows.contains(&y))
+            && let Some(there) = other.figures.get(at)
+        {
+            let (from, to) = (&self.figures[at].rows, &there.rows);
+            let down = (y - from.start) * to.len() / from.len().max(1);
+            return CellPosition {
+                x: cell.x,
+                y: (to.start + down) as u64,
+            };
+        }
+        let line = self.line_rows.partition_point(|&first| first <= y) - 1;
+        // The row's start, exactly, and how far along it, a byte to a cell.
+        let hang = self.hang_width(row);
+        let along = (cell.x as usize).saturating_sub(hang);
+        let byte = (row.start + along).min(row.end) - self.document.lines[line].start;
+        let there = other.cell(Position { line, byte }).unwrap_or(cell);
+        CellPosition {
+            x: if (cell.x as usize) < hang {
+                cell.x
+            } else {
+                there.x
+            },
+            y: there.y,
+        }
+    }
     pub fn cell(&self, position: Position) -> Option<CellPosition> {
         let line = self.document.lines.get(position.line)?;
         let absolute = line.start + position.byte.min(line.len());
@@ -1017,6 +1049,17 @@ impl CopyDocument for DocumentLayout {
     fn text_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
         Ok(self.row(row as usize))
     }
+    fn step_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
+        let mut read = self.row(row as usize);
+        // Going past a figure in one step would turn a page by as much as
+        // the figure is tall.
+        if let Some(read) = &mut read
+            && !self.figures_in(row as usize..row as usize + 1).is_empty()
+        {
+            read.text.wraps_to_next = false;
+        }
+        Ok(read)
+    }
     fn line_number(&self, row: u64) -> Option<u64> {
         if row >= self.rows.len() as u64 {
             return None;
@@ -1154,6 +1197,9 @@ impl CopyDocument for SelectedDocument {
     fn text_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
         self.layout.text_row(row)
     }
+    fn step_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
+        self.layout.step_row(row)
+    }
     fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String> {
         self.layout.resolve_cell(cell, right)
     }
@@ -1246,6 +1292,24 @@ mod figure_tests {
         assert_eq!((found.x, found.y), (7, 1));
     }
 
+    /// `j` and `k` go through it a row at a time, and past a line of text
+    /// that wraps in one step.
+    #[test]
+    fn the_cursor_steps_through_a_figure() {
+        let ctx = egui::Context::default();
+        let mut copy = crate::preview_copy::PreviewCopyMode::host(layout(40), 0, 7).unwrap();
+        let mut typed = |key: egui::Key, times: usize| {
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            copy.input(&ctx, &vec![event; times], 7);
+            (copy.mode.cursor.x, copy.mode.cursor.y)
+        };
+        assert_eq!(typed(egui::Key::J, 1).1, 1);
+        assert_eq!(typed(egui::Key::J, 2).1, 3);
+        assert_eq!(typed(egui::Key::J, 3), (0, 6));
+        assert_eq!(typed(egui::Key::K, 1).1, 5);
+        assert_eq!(typed(egui::Key::K, 5).1, 0);
+    }
+
     #[test]
     fn a_page_that_starts_or_ends_in_a_figure_has_the_part_it_shows() {
         let layout = layout(40);
@@ -1258,8 +1322,38 @@ mod figure_tests {
         assert!(on(6, 1).is_empty() && on(0, 1).is_empty());
     }
 
+    /// A place is on the same text in another layout, or as far down the
+    /// figure.
+    #[test]
+    fn a_place_is_the_same_in_a_layout_of_another_width() {
+        let (wide, narrow) = (layout(40), layout(12));
+        let moved = |from: &DocumentLayout, to: &DocumentLayout, x, y| {
+            let there = from.cell_in(CellPosition { x, y }, to);
+            (there.x, there.y)
+        };
+        assert_eq!(moved(&wide, &narrow, 1, 0), (1, 0));
+        assert_eq!(moved(&wide, &narrow, 2, 6), (2, 4));
+        assert_eq!(moved(&narrow, &wide, 2, 4), (2, 6));
+        assert_eq!(moved(&wide, &narrow, 0, 1), (0, 1));
+        assert_eq!(moved(&wide, &narrow, 0, 5), (0, 3));
+        // A line that wraps where it is narrower.
+        let text = |columns| StyledDocument::from_text("a\nfour five six\n\nend").layout(columns, &Cancellation::never()).unwrap();
+        let (wide, narrow) = (text(20), text(5));
+        let (x, y) = moved(&wide, &narrow, 10, 1);
+        assert_eq!((narrow.text_row(y).unwrap().unwrap().text.text.as_bytes()[x as usize], moved(&narrow, &wide, x, y)), (b's', (10, 1)));
+        assert_eq!(moved(&wide, &narrow, 0, 3).1, narrow.total_rows() as u64 - 1);
+    }
+
     #[test]
     fn a_figure_is_copied_as_its_source_once_from_any_part_of_it() {
+        // As `yy` takes it, whole lines, too.
+        let lines = CopySelection {
+            range: CellRange { start: CellPosition { x: 0, y: 1 }, end: CellPosition { x: 39, y: 5 } },
+            rectangle: false,
+            linewise: true,
+            trim: true,
+        };
+        assert_eq!(layout(40).selection_text(&lines).unwrap(), "<svg/>\n");
         let layout = layout(40);
         assert_eq!(copied(&layout, (0, 0), (2, 6)), "one\n<svg/>\ntwo");
         assert_eq!(copied(&layout, (5, 3), (9, 4)), "<svg/>");

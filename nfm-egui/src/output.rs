@@ -16,7 +16,7 @@ use crate::picker::{
     panel_style,
 };
 use crate::preview_copy::PreviewCopyMode;
-use crate::styled_document::StyledDocument;
+use crate::styled_document::{DocumentLayout, StyledDocument};
 use crate::{Appearance, Cancellation, Placement};
 use egui::{Context, Event, Id, Key};
 use std::sync::{Arc, Mutex};
@@ -165,6 +165,7 @@ pub struct Output {
     /// What `viewport` was laid out from: the writer's version, the pane's
     /// columns and rows, and the size of a cell.
     laid_out: Option<(u64, usize, usize, egui::Vec2)>,
+    layout: Option<Arc<DocumentLayout>>,
     /// How far the wheel has turned, in points, short of a row's height.
     turned: f32,
     /// The document's end is in view, so the view moves with it.
@@ -184,6 +185,7 @@ impl Output {
             writer,
             viewport: None,
             laid_out: None,
+            layout: None,
             turned: 0.0,
         }
     }
@@ -233,7 +235,7 @@ impl Output {
         if self.viewport.as_ref().is_some_and(Self::engaged) {
             return;
         }
-        self.laid_out = Some((version, columns, rows, cell));
+        let before = self.laid_out.replace((version, columns, rows, cell));
         let place = self
             .viewport
             .as_ref()
@@ -243,6 +245,23 @@ impl Output {
                 .layout_for(columns, cell, &Cancellation::never())
                 .ok()
         });
+        // The same document in a pane of another size: its reader's place
+        // is what is there, whichever row that is now.
+        let same = before.is_some_and(|(laid_out, ..)| laid_out == version);
+        let place = match (place, &self.layout, &layout) {
+            (Some((top, cursor)), Some(before), Some(now)) if same => {
+                let first = CellPosition {
+                    x: 0,
+                    y: top as u64,
+                };
+                Some((
+                    before.cell_in(first, now).y as usize,
+                    before.cell_in(cursor, now),
+                ))
+            }
+            (place, ..) => place,
+        };
+        self.layout = layout.clone();
         let total = layout.as_ref().map_or(0, |layout| layout.total_rows());
         // Larger rows, such as headings, leave fewer in view than `rows`.
         let last_page = layout

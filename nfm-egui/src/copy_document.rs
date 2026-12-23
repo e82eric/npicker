@@ -19,6 +19,12 @@ pub struct DocumentRow {
 pub trait CopyDocument: Send + Sync + 'static {
     fn metadata(&self) -> Result<DocumentMetadata, String>;
     fn text_row(&self, row: u64) -> Result<Option<DocumentRow>, String>;
+    /// `text_row` as `j` and `k` go by it: they move by lines, and so past
+    /// every row of one that wraps. A row that says here that it does not
+    /// wrap is a step of its own, as each row of a figure is.
+    fn step_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
+        self.text_row(row)
+    }
     fn resolve_cell(&self, cell: CellPosition, snap_right: bool) -> Result<CellPosition, String>;
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String>;
     /// Return physical cells at precisely first_row (no centering/reflow).

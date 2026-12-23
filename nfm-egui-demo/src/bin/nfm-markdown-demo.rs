@@ -13,7 +13,8 @@ impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let whole = ui.max_rect();
-        ui.painter().rect_filled(whole, 0.0, self.appearance.palette.background);
+        ui.painter()
+            .rect_filled(whole, 0.0, self.appearance.palette.background);
         let rect = whole.shrink(14.0);
         self.page.keys_in(&ctx, rect, &self.appearance);
         self.page.paint_in(ui, rect, &self.appearance, true, true);
@@ -32,9 +33,19 @@ impl eframe::App for Demo {
         });
         if let Some(shot) = shot {
             let [width, height] = shot.size;
-            let bytes: Vec<u8> = shot.pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
-            image::save_buffer(path, &bytes, width as u32, height as u32, image::ColorType::Rgba8)
-                .expect("the screenshot is saved");
+            let bytes: Vec<u8> = shot
+                .pixels
+                .iter()
+                .flat_map(|pixel| pixel.to_array())
+                .collect();
+            image::save_buffer(
+                path,
+                &bytes,
+                width as u32,
+                height as u32,
+                image::ColorType::Rgba8,
+            )
+            .expect("the screenshot is saved");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -42,7 +53,10 @@ impl eframe::App for Demo {
 
 fn main() -> eframe::Result {
     let mut args = std::env::args_os().skip(1);
-    let file = PathBuf::from(args.next().expect("nfm-markdown-demo FILE [--screenshot PNG]"));
+    let file = PathBuf::from(
+        args.next()
+            .expect("nfm-markdown-demo FILE [--screenshot PNG]"),
+    );
     let screenshot = args.next().and_then(|_| args.next()).map(PathBuf::from);
     let text = std::fs::read_to_string(&file).expect("the file is read");
     let folder = file.parent().map(PathBuf::from).unwrap_or_default();

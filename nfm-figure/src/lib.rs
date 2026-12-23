@@ -121,10 +121,16 @@ pub fn picture(
         return svg(text.trim_start_matches('\u{feff}'), description, colors);
     }
     if bytes.len() > MOST_BYTES {
-        return Err(format!("a picture is no more than {} MiB", MOST_BYTES >> 20));
+        return Err(format!(
+            "a picture is no more than {} MiB",
+            MOST_BYTES >> 20
+        ));
     }
     let raster = Raster(bytes.to_vec());
-    let (width, height) = raster.reader()?.into_dimensions().map_err(|error| error.to_string())?;
+    let (width, height) = raster
+        .reader()?
+        .into_dimensions()
+        .map_err(|error| error.to_string())?;
     if width == 0 || height == 0 {
         return Err("the picture is empty".into());
     }
@@ -165,11 +171,16 @@ impl Svg {
                 return Err(format!("it is <{}>, not <svg>", root.tag_name().name()));
             }
             let says = root.attribute("aria-label").map(str::to_owned).or_else(|| {
-                let title = root.children().find(|node| node.has_tag_name((SVG, "title")))?;
+                let title = root
+                    .children()
+                    .find(|node| node.has_tag_name((SVG, "title")))?;
                 Some(title.text()?.to_owned())
             });
             let says = says.unwrap_or_default();
-            let ids: Vec<&str> = document.descendants().filter_map(|n| n.attribute("id")).collect();
+            let ids: Vec<&str> = document
+                .descendants()
+                .filter_map(|n| n.attribute("id"))
+                .collect();
             let arrow = text.contains("url(#arrow)") && !ids.contains(&"arrow");
             let classed = document
                 .descendants()
@@ -183,12 +194,20 @@ impl Svg {
                 .filter(|node| {
                     !node.ancestors().any(|at| {
                         at.has_attribute("fill")
-                            || at.attribute("style").is_some_and(|style| style.contains("fill"))
+                            || at
+                                .attribute("style")
+                                .is_some_and(|style| style.contains("fill"))
                     })
                 })
                 .map(|node| node.range().start + "<text".len())
                 .collect();
-            (size_of(&root)?, says.split_whitespace().collect::<Vec<_>>().join(" "), wants_look, blanks, arrow)
+            (
+                size_of(&root)?,
+                says.split_whitespace().collect::<Vec<_>>().join(" "),
+                wants_look,
+                blanks,
+                arrow,
+            )
         };
         for at in blanks.into_iter().rev() {
             // A prefix, as in `<svg:text`, is left alone: it is rare.
@@ -271,7 +290,12 @@ fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
 fn size_of(root: &roxmltree::Node) -> Result<egui::Vec2, String> {
     let length = |name| -> Option<f32> {
         let value = root.attribute(name)?.trim();
-        let number: f32 = value.strip_suffix("px").unwrap_or(value).trim().parse().ok()?;
+        let number: f32 = value
+            .strip_suffix("px")
+            .unwrap_or(value)
+            .trim()
+            .parse()
+            .ok()?;
         (number.is_finite() && number > 0.0).then_some(number)
     };
     let view: Vec<f32> = root
@@ -309,9 +333,16 @@ fn declared(text: &str) -> HashMap<String, String> {
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
             .unwrap_or(rest.len());
         let (name, after) = rest.split_at(end);
-        let starts = before.is_none_or(|c| c.is_whitespace() || matches!(c, '{' | ';' | '"' | '\''));
-        if let Some(value) = after.trim_start().strip_prefix(':').filter(|_| starts && end > 0) {
-            let to = value.find([';', '}', '"', '\'', '<']).unwrap_or(value.len());
+        let starts =
+            before.is_none_or(|c| c.is_whitespace() || matches!(c, '{' | ';' | '"' | '\''));
+        if let Some(value) = after
+            .trim_start()
+            .strip_prefix(':')
+            .filter(|_| starts && end > 0)
+        {
+            let to = value
+                .find([';', '}', '"', '\'', '<'])
+                .unwrap_or(value.len());
             found.insert(name.to_owned(), value[..to].trim().to_owned());
         }
         rest = after;
@@ -380,16 +411,34 @@ fn fonts() -> &'static (Arc<usvg::fontdb::Database>, String) {
         let mut fonts = usvg::fontdb::Database::new();
         fonts.load_system_fonts();
         let has = |name: &str| {
-            fonts.faces().any(|face| face.families.iter().any(|(family, _)| family == name))
+            fonts
+                .faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == name))
         };
-        let first = |names: &[&str]| names.iter().find(|name| has(name)).map(|name| (*name).to_owned());
+        let first = |names: &[&str]| {
+            names
+                .iter()
+                .find(|name| has(name))
+                .map(|name| (*name).to_owned())
+        };
         let plain = first(&[
-            "Segoe UI", "Helvetica Neue", "Helvetica", "Inter", "Noto Sans", "DejaVu Sans",
-            "Liberation Sans", "Arial",
+            "Segoe UI",
+            "Helvetica Neue",
+            "Helvetica",
+            "Inter",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Arial",
         ]);
         let code = first(&[
-            "Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Noto Sans Mono",
-            "Liberation Mono", "Courier New",
+            "Cascadia Mono",
+            "Consolas",
+            "Menlo",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Liberation Mono",
+            "Courier New",
         ]);
         let plain = plain.unwrap_or_else(|| "Arial".into());
         fonts.set_sans_serif_family(&plain);
@@ -418,12 +467,20 @@ impl Drawing for Svg {
             ..Default::default()
         };
         let document = parse(&self.text)?;
-        let tree = usvg::Tree::from_xmltree(&document, &options).map_err(|error| error.to_string())?;
-        let mut pixels = tiny_skia::Pixmap::new(width as u32, height as u32).ok_or("it is too large to draw")?;
+        let tree =
+            usvg::Tree::from_xmltree(&document, &options).map_err(|error| error.to_string())?;
+        let mut pixels =
+            tiny_skia::Pixmap::new(width as u32, height as u32).ok_or("it is too large to draw")?;
         let size = tree.size();
-        let scale = tiny_skia::Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
+        let scale = tiny_skia::Transform::from_scale(
+            width as f32 / size.width(),
+            height as f32 / size.height(),
+        );
         resvg::render(&tree, scale, &mut pixels.as_mut());
-        Ok(ColorImage::from_rgba_premultiplied([width, height], pixels.data()))
+        Ok(ColorImage::from_rgba_premultiplied(
+            [width, height],
+            pixels.data(),
+        ))
     }
 }
 
@@ -432,7 +489,9 @@ struct Raster(Vec<u8>);
 impl Raster {
     fn reader(&self) -> Result<image::ImageReader<std::io::Cursor<&[u8]>>, String> {
         let bytes = std::io::Cursor::new(self.0.as_slice());
-        let mut reader = image::ImageReader::new(bytes).with_guessed_format().map_err(|error| error.to_string())?;
+        let mut reader = image::ImageReader::new(bytes)
+            .with_guessed_format()
+            .map_err(|error| error.to_string())?;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(20_000);
         limits.max_image_height = Some(20_000);
@@ -446,9 +505,16 @@ impl Drawing for Raster {
         let picture = if (picture.width(), picture.height()) == (width as u32, height as u32) {
             picture
         } else {
-            picture.resize_exact(width as u32, height as u32, image::imageops::FilterType::Triangle)
+            picture.resize_exact(
+                width as u32,
+                height as u32,
+                image::imageops::FilterType::Triangle,
+            )
         };
-        Ok(ColorImage::from_rgba_unmultiplied([width, height], picture.to_rgba8().as_raw()))
+        Ok(ColorImage::from_rgba_unmultiplied(
+            [width, height],
+            picture.to_rgba8().as_raw(),
+        ))
     }
 }
 
@@ -471,7 +537,8 @@ mod tests {
 
     #[test]
     fn a_diagram_has_the_pages_colors_by_variable_and_by_class() {
-        let one = r#"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="var(--a)"/></svg>"#;
+        let one =
+            r#"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="var(--a)"/></svg>"#;
         assert_eq!(at(one, [20, 20], [10, 10]), Color32::from_rgb(10, 20, 30));
         // The page's look, for a part that names only what it is.
         let two = r#"<svg viewBox="0 0 10 10"><rect class="box" width="10" height="10"/></svg>"#;
@@ -487,25 +554,50 @@ mod tests {
     fn text_with_no_color_has_the_pages_only_in_a_diagram_drawn_for_one() {
         let ours = Svg::new(r#"<svg viewBox="0 0 9 9"><text class="name" x="1">a</text><g fill="red"><text>b</text></g></svg>"#, &colors()).unwrap();
         assert_eq!(ours.text.matches("fill=\"#010203\"").count(), 1);
-        let theirs = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>a</text></svg>"#;
+        let theirs =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>a</text></svg>"#;
         let drawn = Svg::new(theirs, &colors()).unwrap();
         assert_eq!((drawn.text.as_str(), drawn.sheet), (theirs, None));
     }
 
     #[test]
     fn an_arrowhead_is_there_to_be_named_unless_there_is_one() {
-        let named = r##"<svg viewBox="0 0 9 9"><path d="M0 0L9 9" marker-end="url(#arrow)"/></svg>"##;
-        assert!(Svg::new(named, &colors()).unwrap().text.contains("<marker id=\"arrow\""));
+        let named =
+            r##"<svg viewBox="0 0 9 9"><path d="M0 0L9 9" marker-end="url(#arrow)"/></svg>"##;
+        assert!(
+            Svg::new(named, &colors())
+                .unwrap()
+                .text
+                .contains("<marker id=\"arrow\"")
+        );
         let own = r##"<svg viewBox="0 0 9 9"><marker id="arrow"/><path marker-end="url(#arrow)"/></svg>"##;
-        assert_eq!(Svg::new(own, &colors()).unwrap().text.matches("<marker").count(), 1);
+        assert_eq!(
+            Svg::new(own, &colors())
+                .unwrap()
+                .text
+                .matches("<marker")
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn a_size_is_the_width_and_height_or_the_view_box() {
-        let size = |attributes: &str| Svg::new(&format!("<svg {attributes}/>"), &colors()).map(|svg| svg.size);
-        assert_eq!(size(r#"width="30px" height="20""#), Ok(egui::vec2(30.0, 20.0)));
-        assert_eq!(size(r#"viewBox="0,0 720 160" width="100%""#), Ok(egui::vec2(720.0, 160.0)));
-        assert_eq!(size(r#"viewBox="0 0 720 160" width="360""#), Ok(egui::vec2(360.0, 80.0)));
+        let size = |attributes: &str| {
+            Svg::new(&format!("<svg {attributes}/>"), &colors()).map(|svg| svg.size)
+        };
+        assert_eq!(
+            size(r#"width="30px" height="20""#),
+            Ok(egui::vec2(30.0, 20.0))
+        );
+        assert_eq!(
+            size(r#"viewBox="0,0 720 160" width="100%""#),
+            Ok(egui::vec2(720.0, 160.0))
+        );
+        assert_eq!(
+            size(r#"viewBox="0 0 720 160" width="360""#),
+            Ok(egui::vec2(360.0, 80.0))
+        );
         assert!(size("").unwrap_err().contains("viewBox"));
         assert!(size(r#"width="1e9" height="1""#).is_err());
     }
@@ -515,14 +607,19 @@ mod tests {
         let error = |source: &str| Svg::new(source, &colors()).err();
         assert!(error("<p>hello</p>").unwrap().contains("not <svg>"));
         assert!(error("<svg viewBox='0 0 1 1'>").is_some());
-        assert!(error("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg viewBox='0 0 1 1'>&a;</svg>").is_some());
+        assert!(
+            error("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg viewBox='0 0 1 1'>&a;</svg>").is_some()
+        );
         // One that declares nothing is only a line more.
         let plain = "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"a\"\n \"b.dtd\">\n<!-- x --><svg viewBox='0 0 1 1'/>";
         assert_eq!(error(plain), None);
         // A link to a file of this machine is not followed.
         let file = std::env::temp_dir().join(format!("nfm-figure-{}.svg", std::process::id()));
         std::fs::write(&file, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'><rect width='1' height='1' fill='red'/></svg>").unwrap();
-        let link = format!("<svg viewBox='0 0 10 10'><image href='{}' width='10' height='10'/></svg>", file.display());
+        let link = format!(
+            "<svg viewBox='0 0 10 10'><image href='{}' width='10' height='10'/></svg>",
+            file.display()
+        );
         let drawn = at(&link, [10, 10], [5, 5]);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(drawn, Color32::TRANSPARENT);
@@ -533,9 +630,15 @@ mod tests {
         let source = r#"<svg viewBox="0 0 7 7" aria-label="A  small
             thing"/>"#;
         let first = svg(source, "", &colors()).unwrap();
-        assert_eq!((first.description(), first.source()), ("A small thing", source));
+        assert_eq!(
+            (first.description(), first.source()),
+            ("A small thing", source)
+        );
         assert!(Arc::ptr_eq(&first, &svg(source, "", &colors()).unwrap()));
-        assert!(!Arc::ptr_eq(&first, &svg(source, "", &Colors::default()).unwrap()));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &svg(source, "", &Colors::default()).unwrap()
+        ));
     }
 
     #[test]
@@ -545,9 +648,15 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let figure = picture(&png, "a.png", "said", "![said](a.png)", &colors()).unwrap();
-        assert_eq!((figure.size(), figure.source()), (egui::vec2(4.0, 2.0), "![said](a.png)"));
+        assert_eq!(
+            (figure.size(), figure.source()),
+            (egui::vec2(4.0, 2.0), "![said](a.png)")
+        );
         let drawn = Raster(png).draw([8, 4]).unwrap();
-        assert_eq!((drawn.size, drawn.pixels[9]), ([8, 4], Color32::from_rgb(9, 8, 7)));
+        assert_eq!(
+            (drawn.size, drawn.pixels[9]),
+            ([8, 4], Color32::from_rgb(9, 8, 7))
+        );
         assert!(picture(b"no picture", "a.png", "", "", &colors()).is_err());
     }
 }

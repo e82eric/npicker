@@ -83,8 +83,9 @@ a picture that takes as many rows of text as it is tall. Its rows are rows
 like any other, so a page scrolls through a figure a row at a time and can
 start or end in one. What differs:
 
-- The cursor moves through it row by row, and the whole figure is outlined
-  while the cursor is in it.
+- `j` and `k` move through it row by row, though they pass a line of text
+  that wraps in one step (`CopyDocument::step_row`), and the whole figure is
+  outlined while the cursor is in it.
 - It is one logical line: `yy`, `V` and the line numbers take it as one.
 - Copying any part of it copies its source, once, whole. A rectangular
   selection copies only what text there is.
