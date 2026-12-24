@@ -1,7 +1,8 @@
 use crate::styled_document::{DocumentLayout, StyledDocument};
-use crate::{Appearance, Selection};
+use crate::{Appearance, GridPage, PagePainter, Selection, page_painter};
 use crossbeam_channel::{Sender, bounded};
 use egui::{Color32, Context};
+use std::borrow::Cow;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -391,11 +392,54 @@ impl<T> Drop for PreviewWorker<T> {
     }
 }
 
-/// Paint a page. Text never reaches here: the worker pages it as a grid.
+/// Paint a page as it is without a host that paints pages.
+#[cfg(test)]
 pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearance, rows: usize) {
+    paint_page(ui, Cow::Borrowed(preview), Vec::new(), appearance, rows, None);
+}
+
+/// Paint a page. Text never reaches here: the worker pages it as a grid.
+/// `fills` are behind its cells, from its top left. `painter` is the host's,
+/// if it paints the cells of this page.
+pub(crate) fn paint_page(
+    ui: &mut egui::Ui,
+    preview: Cow<'_, Preview>,
+    fills: Vec<(egui::Rect, Color32)>,
+    appearance: &Appearance,
+    rows: usize,
+    painter: Option<&dyn PagePainter>,
+) {
     let typography = &appearance.typography;
     let row_height = typography.page_row(ui.ctx());
-    match preview {
+    if let Some(painter) = painter
+        && matches!(*preview, Preview::Grid { columns: 1.., .. })
+    {
+        let Preview::Grid {
+            columns,
+            cells,
+            figures,
+            ..
+        } = preview.into_owned()
+        else {
+            unreachable!("it is a grid");
+        };
+        let page = Arc::new(GridPage {
+            columns,
+            rows,
+            cells,
+            cell: egui::vec2(typography.cell_width.max(1.0), row_height),
+            background: appearance.palette.background,
+            foreground: appearance.palette.text,
+            figures,
+            fills,
+        });
+        if !page_painter::paint(ui, painter, &page, appearance) {
+            let (cells, figures) = (&page.cells, &page.figures);
+            paint_grid(ui, columns, cells, figures, &page.fills, appearance, rows);
+        }
+        return;
+    }
+    match &*preview {
         Preview::Empty | Preview::Text(_) => {}
         Preview::Image(image) => {
             let texture = image.texture.get_or_init(|| {
@@ -425,129 +469,162 @@ pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearanc
             figures,
             ..
         } => {
-            if *columns == 0 {
-                return;
-            }
-            let cell = egui::vec2(typography.cell_width.max(1.0), row_height);
-            // Larger rows take more of the pane, so it holds fewer of them:
-            // the row that crosses its end is cut off there.
-            let mut remaining = rows as f32 * row_height;
-            for (y, row) in cells.chunks(*columns).take(rows).enumerate() {
-                let size = row_size(row);
-                let scale = size.scale;
-                // The row's text, and with what is under it.
-                let row_height = typography.scaled_preview_row_height(ui.ctx(), scale);
-                let whole = size.height(ui.ctx(), typography);
-                let cell_width = typography.cell_width.max(1.0) * scale;
-                let shown = if remaining + 0.01 >= whole {
-                    whole
+            paint_grid(ui, *columns, cells, figures, &fills, appearance, rows);
+        }
+    }
+}
+
+/// Paint a page of cells with egui's text.
+fn paint_grid(
+    ui: &mut egui::Ui,
+    columns: usize,
+    cells: &[PreviewCell],
+    figures: &[crate::figure::GridFigure],
+    fills: &[(egui::Rect, Color32)],
+    appearance: &Appearance,
+    rows: usize,
+) {
+    if columns == 0 {
+        return;
+    }
+    let typography = &appearance.typography;
+    let row_height = typography.page_row(ui.ctx());
+    let cell = egui::vec2(typography.cell_width.max(1.0), row_height);
+    let origin = ui.cursor().min;
+    let pane = egui::vec2(ui.available_width(), rows as f32 * row_height);
+    let pane = egui::Rect::from_min_size(origin, pane).intersect(ui.clip_rect());
+    for (rect, color) in fills {
+        ui.painter()
+            .with_clip_rect(pane)
+            .rect_filled(rect.translate(origin.to_vec2()), 0.0, *color);
+    }
+    // Larger rows take more of the pane, so it holds fewer of them:
+    // the row that crosses its end is cut off there.
+    let mut remaining = rows as f32 * row_height;
+    for (y, row) in cells.chunks(columns).take(rows).enumerate() {
+        let size = row_size(row);
+        let scale = size.scale;
+        // The row's text, and with what is under it.
+        let row_height = typography.scaled_preview_row_height(ui.ctx(), scale);
+        let whole = size.height(ui.ctx(), typography);
+        let cell_width = typography.cell_width.max(1.0) * scale;
+        let shown = if remaining + 0.01 >= whole {
+            whole
+        } else {
+            remaining
+        };
+        if shown <= 0.0 {
+            break;
+        }
+        remaining -= shown;
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), shown),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        // A larger row's cells past the pane's edge are never seen.
+        let in_view = if scale == 1.0 {
+            row.len()
+        } else {
+            ((rect.width() / cell_width).ceil() as usize).min(row.len())
+        };
+        let row = &row[..in_view];
+        let (normal, bold) = (
+            scaled_font(&typography.normal, scale),
+            scaled_font(&typography.bold, scale),
+        );
+        for (x, cell) in row.iter().enumerate() {
+            let rect = egui::Rect::from_min_size(
+                rect.min + egui::vec2(x as f32 * cell_width, 0.0),
+                egui::vec2(cell_width, row_height),
+            );
+            painter.rect_filled(
+                rect,
+                0.0,
+                if cell.inverse {
+                    cell.foreground
                 } else {
-                    remaining
-                };
-                if shown <= 0.0 {
-                    break;
-                }
-                remaining -= shown;
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), shown),
-                    egui::Sense::hover(),
-                );
-                let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-                // A larger row's cells past the pane's edge are never seen.
-                let in_view = if scale == 1.0 {
-                    row.len()
-                } else {
-                    ((rect.width() / cell_width).ceil() as usize).min(row.len())
-                };
-                let row = &row[..in_view];
-                let (normal, bold) = (
-                    scaled_font(&typography.normal, scale),
-                    scaled_font(&typography.bold, scale),
-                );
-                for (x, cell) in row.iter().enumerate() {
-                    let rect = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(x as f32 * cell_width, 0.0),
-                        egui::vec2(cell_width, row_height),
-                    );
-                    painter.rect_filled(
-                        rect,
-                        0.0,
-                        if cell.inverse {
-                            cell.foreground
-                        } else {
-                            cell.background
-                        },
-                    );
-                }
-                // Over what is behind the cells, and under what is in them:
-                // the labels of quick select are read on a figure.
-                for figure in figures.iter().filter(|figure| figure.has_row(y)) {
-                    figure.paint_row(ui, rect, y, cell, appearance);
-                }
-                // As wide as the page's cells at the text size, whatever the
-                // row's own size is.
-                if let Some(color) = row.first().and_then(|cell| cell.foot.line) {
-                    let width = *columns as f32 * typography.cell_width.max(1.0);
-                    let bottom = rect.top() + row_height - 1.0;
-                    painter.hline(
-                        rect.left()..=rect.left() + width.min(rect.width()),
-                        bottom,
-                        egui::Stroke::new(1.0, color),
-                    );
-                }
-                for (x, cell) in row.iter().enumerate() {
-                    let cell_rect = egui::Rect::from_min_size(
-                        rect.min + egui::vec2(x as f32 * cell_width, 0.0),
-                        egui::vec2(cell_width, row_height),
-                    );
-                    let (fg, _bg) = if cell.inverse {
-                        (cell.background, cell.foreground)
+                    cell.background
+                },
+            );
+        }
+        // Over what is behind the cells, and under what is in them:
+        // the labels of quick select are read on a figure.
+        for figure in figures.iter().filter(|figure| figure.has_row(y)) {
+            figure.paint_row(ui, rect, y, cell, appearance);
+        }
+        let across = columns as f32 * typography.cell_width.max(1.0);
+        paint_foot(&painter, rect, row_height, across, row);
+        for (x, cell) in row.iter().enumerate() {
+            let cell_rect = egui::Rect::from_min_size(
+                rect.min + egui::vec2(x as f32 * cell_width, 0.0),
+                egui::vec2(cell_width, row_height),
+            );
+            let (fg, _bg) = if cell.inverse {
+                (cell.background, cell.foreground)
+            } else {
+                (cell.foreground, cell.background)
+            };
+            if !cell.invisible {
+                let mut format = egui::TextFormat {
+                    font_id: if cell.bold {
+                        bold.clone()
                     } else {
-                        (cell.foreground, cell.background)
-                    };
-                    if !cell.invisible {
-                        let mut format = egui::TextFormat {
-                            font_id: if cell.bold {
-                                bold.clone()
-                            } else {
-                                normal.clone()
-                            },
-                            color: if cell.faint {
-                                fg.gamma_multiply(0.6)
-                            } else {
-                                fg
-                            },
-                            italics: cell.italic,
-                            ..Default::default()
-                        };
-                        // Decorations span cells below, including blank cells.
-                        format.valign = egui::Align::Center;
-                        let job = egui::text::LayoutJob::single_section(cell.text.clone(), format);
-                        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                        let pos = egui::pos2(
-                            cell_rect.left(),
-                            cell_rect.center().y - galley.size().y / 2.0,
-                        );
-                        painter.galley(pos, galley, fg);
-                        if cell.underline {
-                            painter.line_segment(
-                                [
-                                    cell_rect.left_bottom() - egui::vec2(0.0, 2.0 * scale),
-                                    cell_rect.right_bottom() - egui::vec2(0.0, 2.0 * scale),
-                                ],
-                                egui::Stroke::new(scale, cell.underline_color),
-                            );
-                        }
-                        if cell.strikethrough {
-                            painter.line_segment(
-                                [cell_rect.left_center(), cell_rect.right_center()],
-                                egui::Stroke::new(scale, fg),
-                            );
-                        }
-                    }
+                        normal.clone()
+                    },
+                    color: if cell.faint {
+                        fg.gamma_multiply(0.6)
+                    } else {
+                        fg
+                    },
+                    italics: cell.italic,
+                    ..Default::default()
+                };
+                // Decorations span cells below, including blank cells.
+                format.valign = egui::Align::Center;
+                let job = egui::text::LayoutJob::single_section(cell.text.clone(), format);
+                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                let pos = egui::pos2(
+                    cell_rect.left(),
+                    cell_rect.center().y - galley.size().y / 2.0,
+                );
+                painter.galley(pos, galley, fg);
+                if cell.underline {
+                    painter.line_segment(
+                        [
+                            cell_rect.left_bottom() - egui::vec2(0.0, 2.0 * scale),
+                            cell_rect.right_bottom() - egui::vec2(0.0, 2.0 * scale),
+                        ],
+                        egui::Stroke::new(scale, cell.underline_color),
+                    );
+                }
+                if cell.strikethrough {
+                    painter.line_segment(
+                        [cell_rect.left_center(), cell_rect.right_center()],
+                        egui::Stroke::new(scale, fg),
+                    );
                 }
             }
         }
+    }
+}
+
+/// Paint what is under the text of `row`, which is `rect`: the line under a
+/// heading, along the bottom of its text and as wide as the page's cells at
+/// the text size, whatever the row's own size is.
+pub(crate) fn paint_foot(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text_height: f32,
+    width: f32,
+    row: &[PreviewCell],
+) {
+    if let Some(color) = row.first().and_then(|cell| cell.foot.line) {
+        painter.hline(
+            rect.left()..=rect.left() + width.min(rect.width()),
+            rect.top() + text_height - 1.0,
+            egui::Stroke::new(1.0, color),
+        );
     }
 }
 

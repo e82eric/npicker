@@ -17,8 +17,9 @@ use crate::picker::{
 };
 use crate::preview_copy::PreviewCopyMode;
 use crate::styled_document::{DocumentLayout, StyledDocument};
-use crate::{Appearance, Cancellation, Placement};
+use crate::{Appearance, Cancellation, PagePainter, Placement};
 use egui::{Context, Event, Id, Key};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 /// What an output page is taller than its rows of text by, in points: for a
@@ -170,6 +171,7 @@ pub struct Output {
     turned: f32,
     /// The document's end is in view, so the view moves with it.
     following: bool,
+    page_painter: Option<Rc<dyn PagePainter>>,
 }
 
 impl Output {
@@ -187,7 +189,13 @@ impl Output {
             laid_out: None,
             layout: None,
             turned: 0.0,
+            page_painter: None,
         }
+    }
+    /// Have the host draw the page's cells, or no longer. The painter is
+    /// this page's alone.
+    pub fn set_page_painter(&mut self, painter: Option<Rc<dyn PagePainter>>) {
+        self.page_painter = painter;
     }
     /// The height, in points, the page asks for. Hosts that size a window to
     /// it add the placement's margins.
@@ -400,7 +408,8 @@ impl Output {
             ui.set_clip_rect(rect.intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             if let Some(viewport) = &mut self.viewport {
-                viewport.paint_layers(ui, appearance, rows, focused);
+                let painter = self.page_painter.as_deref();
+                viewport.paint_layers(ui, appearance, rows, focused, painter);
             }
         });
         self.following = !self.config.from_start && self.at_end(rows);
@@ -459,7 +468,10 @@ impl Output {
                                 egui::UiBuilder::new()
                                     .max_rect(pane)
                                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
-                                |ui| viewport.paint_layers(ui, appearance, rows, interactive),
+                                |ui| {
+                                    let painter = self.page_painter.as_deref();
+                                    viewport.paint_layers(ui, appearance, rows, interactive, painter)
+                                },
                             );
                         }
                         if !finished {

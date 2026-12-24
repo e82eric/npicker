@@ -4,8 +4,9 @@ use crate::copy_mode::{
     CellPosition, CellRange, CopyAction, CopyMode, CopySelection, Motion, View, YankCommand,
     yank_pulse_strength, yank_pulse_timing,
 };
-use crate::{Appearance, Preview, preview};
+use crate::{Appearance, PagePainter, Preview, preview};
 use egui::{Context, Event, Key, Modifiers};
+use std::borrow::Cow;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2138,7 +2139,7 @@ impl PreviewCopyMode {
 
     #[cfg(test)]
     pub(crate) fn paint(&mut self, ui: &mut egui::Ui, appearance: &Appearance, rows: usize) {
-        self.paint_layers(ui, appearance, rows, true);
+        self.paint_layers(ui, appearance, rows, true, None);
     }
 
     pub(crate) fn paint_layers(
@@ -2147,6 +2148,7 @@ impl PreviewCopyMode {
         appearance: &Appearance,
         rows: usize,
         decorations: bool,
+        painter: Option<&dyn PagePainter>,
     ) {
         let previous_columns = self.viewport_columns;
         self.viewport_columns = (ui.available_width() / appearance.typography.cell_width.max(1.0))
@@ -2154,7 +2156,8 @@ impl PreviewCopyMode {
             .max(1.0) as u32;
         if !decorations {
             if let Some(document) = self.viewport(rows, appearance) {
-                preview::paint(ui, &document, appearance, rows);
+                let document = Cow::Owned(document);
+                preview::paint_page(ui, document, Vec::new(), appearance, rows, painter);
             }
             return;
         }
@@ -2252,17 +2255,19 @@ impl PreviewCopyMode {
                     rows as f32 * appearance.typography.page_row(ui.ctx()),
                 ),
             );
-            preview::paint(
+            preview::paint_page(
                 ui,
-                &Preview::Grid {
+                Cow::Owned(Preview::Grid {
                     columns: visible,
                     cells,
                     figures,
                     total_rows,
                     lines: None,
-                },
+                }),
+                Vec::new(),
                 appearance,
                 rows,
+                painter,
             );
             let galley = ui.painter().layout_no_wrap(
                 status,
@@ -2314,6 +2319,7 @@ impl PreviewCopyMode {
         });
         // Extend linewise rows and multiline character selections through
         // unused viewport space without extending the extracted text.
+        let mut fills = Vec::new();
         for (selection, color) in selection
             .as_ref()
             .map(|selection| (selection, appearance.palette.preview_selection_background))
@@ -2328,15 +2334,6 @@ impl PreviewCopyMode {
                     || (!selection.rectangle && selection.range.start.y != selection.range.end.y)
             })
         {
-            let origin = ui.cursor().min;
-            let pane = egui::Rect::from_min_size(
-                origin,
-                egui::vec2(
-                    ui.available_width(),
-                    rows as f32 * appearance.typography.page_row(ui.ctx()),
-                ),
-            );
-            let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
             let spans = preview::row_spans(
                 ui.ctx(),
                 &appearance.typography,
@@ -2359,10 +2356,10 @@ impl PreviewCopyMode {
                     }
                     .min(ui.available_width());
                     let rect = egui::Rect::from_min_size(
-                        origin + egui::vec2(left, span.top),
+                        egui::pos2(left, span.top),
                         egui::vec2(ui.available_width() - left, span.height),
                     );
-                    painter.rect_filled(rect, 0.0, color);
+                    fills.push((rect, color));
                 }
             }
         }
@@ -2489,17 +2486,19 @@ impl PreviewCopyMode {
             .flat_map(|row| row.iter().skip(left).take(visible).cloned())
             .collect();
         let start = ui.cursor().min;
-        preview::paint(
+        preview::paint_page(
             ui,
-            &Preview::Grid {
+            Cow::Owned(Preview::Grid {
                 columns: visible,
                 cells,
                 figures,
                 total_rows,
                 lines: None,
-            },
+            }),
+            fills,
             appearance,
             rows,
+            painter,
         );
         let rect = egui::Rect::from_min_size(
             start,

@@ -222,6 +222,23 @@ point just below the cursor cell. Update bounds, anchor and physical-to-logical
 metrics whenever the host resizes or moves across monitors. The UI clips to the
 provided bounds. Extremely small bounds still require enough room for an input.
 
+## Pages drawn by the host
+
+A host that draws cells of its own, as a terminal does, can draw those of
+previews and output pages with it: implement `PagePainter` and give one to
+`Picker::set_page_painter` or `Output::set_page_painter`. Each picker and page
+needs its own. `paint` gets a `GridPage`, the cells with everything marked in
+them, and returns the shape that draws them, such as a paint callback. npicker
+draws what is not made of cells: a selection's fill below the shape, and figures
+and the lines under headings above it. The shape is added again, clipped, where
+a label is read on a figure.
+
+`paint` is asked every pass, so keep the shape of a page that is as it was. A
+host that draws on another thread returns the last page it finished along with
+its shape, and asks for a repaint when the next is ready. `None` leaves the page
+to be drawn with egui's text. Rows drawn larger than the text are not larger in
+a host's drawing: leave the scales and the room under headings out of the theme.
+
 ## Host-owned OpenGL
 
 Hosts with an existing egui painter should reuse it. Do not create a second font
