@@ -1,3 +1,4 @@
+use crate::preview_copy::GutterNumber;
 use crate::styled_document::{DocumentLayout, StyledDocument};
 use crate::{Appearance, GridPage, PagePainter, Selection, page_painter};
 use crossbeam_channel::{Sender, bounded};
@@ -395,22 +396,25 @@ impl<T> Drop for PreviewWorker<T> {
 /// Paint a page as it is without a host that paints pages.
 #[cfg(test)]
 pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearance, rows: usize) {
-    paint_page(ui, Cow::Borrowed(preview), Vec::new(), appearance, rows, None);
+    paint_page(ui, Cow::Borrowed(preview), Vec::new(), appearance, rows, None, None);
 }
 
 /// Paint a page. Text never reaches here: the worker pages it as a grid.
-/// `fills` are behind its cells, from its top left. `painter` is the host's,
-/// if it paints the cells of this page.
+/// `fills` are behind its cells, from its top left. Its line numbers, if it
+/// has any, go in `gutter`, left of where it is painted. `painter` is the
+/// host's, if it paints the cells of this page.
 pub(crate) fn paint_page(
     ui: &mut egui::Ui,
     preview: Cow<'_, Preview>,
     fills: Vec<(egui::Rect, Color32)>,
     appearance: &Appearance,
     rows: usize,
+    gutter: Option<Gutter>,
     painter: Option<&dyn PagePainter>,
 ) {
     let typography = &appearance.typography;
     let row_height = typography.page_row(ui.ctx());
+    let start = ui.cursor().min;
     if let Some(painter) = painter
         && matches!(*preview, Preview::Grid { columns: 1.., .. })
     {
@@ -423,8 +427,9 @@ pub(crate) fn paint_page(
         else {
             unreachable!("it is a grid");
         };
-        let page = Arc::new(GridPage {
+        let mut page = GridPage {
             columns,
+            leading: 0,
             rows,
             cells,
             cell: egui::vec2(typography.cell_width.max(1.0), row_height),
@@ -432,10 +437,18 @@ pub(crate) fn paint_page(
             foreground: appearance.palette.text,
             figures,
             fills,
-        });
+        };
+        if let Some(gutter) = &gutter {
+            page.number(gutter, &appearance.palette);
+        }
+        let page = Arc::new(page);
         if !page_painter::paint(ui, painter, &page, appearance) {
-            let (cells, figures) = (&page.cells, &page.figures);
-            paint_grid(ui, columns, cells, figures, &page.fills, appearance, rows);
+            let cells = page.text();
+            paint_grid(ui, columns, &cells, &page.figures, &page.fills, appearance, rows);
+            if let Some(gutter) = &gutter {
+                let sizes: Vec<_> = cells.chunks(columns).take(rows).map(row_size).collect();
+                gutter.paint(ui, start, &sizes, appearance);
+            }
         }
         return;
     }
@@ -470,6 +483,68 @@ pub(crate) fn paint_page(
             ..
         } => {
             paint_grid(ui, *columns, cells, figures, &fills, appearance, rows);
+        }
+    }
+    if let Some(gutter) = &gutter {
+        gutter.paint(ui, start, &row_sizes(&preview, rows), appearance);
+    }
+}
+
+/// The numbers of a page's lines, beside it.
+#[derive(Clone, Default)]
+pub(crate) struct Gutter {
+    /// How many cells they have. The last one is left empty.
+    pub(crate) columns: usize,
+    /// One for each row. A row that a line wraps onto has none.
+    pub(crate) numbers: Vec<Option<GutterNumber>>,
+}
+impl Gutter {
+    /// Paint them left of `start`, where the page is: right-aligned beside the
+    /// cell left empty, or from the left edge if they are left-aligned.
+    /// `sizes` are the rows that are known.
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        start: egui::Pos2,
+        sizes: &[RowSize],
+        appearance: &Appearance,
+    ) {
+        let typography = &appearance.typography;
+        let row_height = typography.page_row(ui.ctx());
+        let cell_width = typography.cell_width.max(1.0);
+        let rect = egui::Rect::from_min_max(
+            start - egui::vec2(self.columns as f32 * cell_width, 0.0),
+            egui::pos2(start.x, ui.clip_rect().bottom()),
+        );
+        let right = rect.right() - cell_width;
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        // Rows drawn larger than the text, such as headings, are taller: a
+        // number is centered beside its row, at the text size.
+        let spans = row_spans(ui.ctx(), typography, sizes.iter().copied());
+        for (y, number) in self.numbers.iter().enumerate() {
+            let Some(number) = number else {
+                continue;
+            };
+            let (font, color) = if number.current {
+                (typography.bold.clone(), appearance.palette.text)
+            } else {
+                (typography.normal.clone(), appearance.palette.muted)
+            };
+            let y = match (spans.get(y), spans.last()) {
+                (Some(span), _) => rect.top() + span.top + span.text / 2.0,
+                // Past the rows whose sizes are known, rows are text-sized.
+                (None, Some(last)) => {
+                    let below = (y - spans.len()) as f32 * row_height;
+                    rect.top() + last.top + last.height + below + row_height / 2.0
+                }
+                (None, None) => rect.top() + (y as f32 + 0.5) * row_height,
+            };
+            let (x, align) = if number.left_aligned {
+                (rect.left(), egui::Align2::LEFT_CENTER)
+            } else {
+                (right, egui::Align2::RIGHT_CENTER)
+            };
+            painter.text(egui::pos2(x, y), align, &number.text, font, color);
         }
     }
 }

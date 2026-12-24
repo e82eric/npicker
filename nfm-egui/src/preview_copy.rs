@@ -973,7 +973,10 @@ mod yank_paint_tests {
         ]);
         // The pane holds two rows of text and the heading, which is two tall.
         assert_eq!(copy.rows_in_view(4), 3);
-        let scales: Vec<f32> = copy.row_sizes(4).iter().map(|size| size.scale).collect();
+        let scales: Vec<f32> = preview::row_sizes(&copy.viewport(4, &Appearance::default()).unwrap(), 4)
+            .iter()
+            .map(|size| size.scale)
+            .collect();
         assert_eq!(scales, [1.0, 1.0, 2.0, 1.0]);
         // The row cut off at the pane's end is still numbered.
         assert_eq!(copy.line_numbers(4, crate::picker::PreviewLineNumbers::Absolute, false).len(), 4);
@@ -1519,19 +1522,15 @@ impl PreviewCopyMode {
         numbers
     }
 
-    /// How large each row from the top of a pane `rows` text rows tall is
-    /// drawn, for what is laid out beside them. Empty when every row is
-    /// text-sized.
-    pub(crate) fn row_sizes(&self, rows: usize) -> Vec<preview::RowSize> {
-        if !self.document.scaled() {
-            return Vec::new();
-        }
-        (self.top..self.top.saturating_add(rows as u64).min(self.document.rows()))
-            .map(|y| preview::RowSize {
-                scale: self.document.handle.row_scale(y),
-                space: self.document.handle.row_space(y),
-            })
-            .collect()
+    fn gutter(
+        &self,
+        rows: usize,
+        numbered: Option<(crate::picker::PreviewLineNumbers, usize)>,
+        focused: bool,
+    ) -> Option<preview::Gutter> {
+        let (style, columns) = numbered?;
+        let numbers = self.line_numbers(rows, style, focused);
+        Some(preview::Gutter { columns, numbers })
     }
 
     /// How many rows are wholly in view in a pane `rows` text rows tall.
@@ -2139,15 +2138,18 @@ impl PreviewCopyMode {
 
     #[cfg(test)]
     pub(crate) fn paint(&mut self, ui: &mut egui::Ui, appearance: &Appearance, rows: usize) {
-        self.paint_layers(ui, appearance, rows, true, None);
+        self.paint_layers(ui, appearance, rows, true, None, None);
     }
 
+    /// With `numbered`, its lines are numbered so, in as many cells left of
+    /// where it is painted.
     pub(crate) fn paint_layers(
         &mut self,
         ui: &mut egui::Ui,
         appearance: &Appearance,
         rows: usize,
         decorations: bool,
+        numbered: Option<(crate::picker::PreviewLineNumbers, usize)>,
         painter: Option<&dyn PagePainter>,
     ) {
         let previous_columns = self.viewport_columns;
@@ -2156,7 +2158,8 @@ impl PreviewCopyMode {
         if !decorations {
             if let Some(document) = self.viewport(rows, appearance) {
                 let document = Cow::Owned(document);
-                preview::paint_page(ui, document, Vec::new(), appearance, rows, painter);
+                let gutter = self.gutter(rows, numbered, decorations);
+                preview::paint_page(ui, document, Vec::new(), appearance, rows, gutter, painter);
             }
             return;
         }
@@ -2260,6 +2263,7 @@ impl PreviewCopyMode {
                 Vec::new(),
                 appearance,
                 rows,
+                self.gutter(rows, numbered, decorations),
                 painter,
             );
             let galley = ui.painter().layout_no_wrap(
@@ -2488,6 +2492,7 @@ impl PreviewCopyMode {
             fills,
             appearance,
             rows,
+            self.gutter(rows, numbered, decorations),
             painter,
         );
         let rect = egui::Rect::from_min_size(

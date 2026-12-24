@@ -380,47 +380,6 @@ pub struct PickerQuestion {
 }
 /// Space between the palette and the edge of the picker it covers.
 const PALETTE_MARGIN: f32 = 12.0;
-/// Right-align numbers in `rect`, leaving its last cell as a separator;
-/// left-aligned numbers start at its left edge.
-fn paint_line_numbers(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    numbers: &[Option<crate::preview_copy::GutterNumber>],
-    sizes: &[preview::RowSize],
-    appearance: &Appearance,
-) {
-    let typography = &appearance.typography;
-    let row_height = typography.page_row(ui.ctx());
-    let right = rect.right() - typography.cell_width.max(1.0);
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    // Rows drawn larger than the text, such as headings, are taller: a
-    // number is centered beside its row, at the text size.
-    let spans = preview::row_spans(ui.ctx(), typography, sizes.iter().copied());
-    for (y, number) in numbers.iter().enumerate() {
-        let Some(number) = number else {
-            continue;
-        };
-        let (font, color) = if number.current {
-            (typography.bold.clone(), appearance.palette.text)
-        } else {
-            (typography.normal.clone(), appearance.palette.muted)
-        };
-        let y = match (spans.get(y), spans.last()) {
-            (Some(span), _) => rect.top() + span.top + span.text / 2.0,
-            // Past the rows whose sizes are known, rows are text-sized.
-            (None, Some(last)) => {
-                rect.top() + last.top + last.height + (y - spans.len()) as f32 * row_height + row_height / 2.0
-            }
-            (None, None) => rect.top() + (y as f32 + 0.5) * row_height,
-        };
-        let (x, align) = if number.left_aligned {
-            (rect.left(), egui::Align2::LEFT_CENTER)
-        } else {
-            (right, egui::Align2::RIGHT_CENTER)
-        };
-        painter.text(egui::pos2(x, y), align, &number.text, font, color);
-    }
-}
 fn same_binding_modifiers(a: Modifiers, b: Modifiers) -> bool {
     (a.ctrl, a.shift, a.alt, a.mac_cmd) == (b.ctrl, b.shift, b.alt, b.mac_cmd)
 }
@@ -2370,7 +2329,7 @@ where
                 self.ensure_preview_viewport();
                 let gutter_columns = self.preview_gutter_columns();
                 if gutter_columns == 0 || !self.preview_numbered() {
-                    self.preview_content_ui(ui, appearance, PreviewLineNumbers::Off);
+                    self.preview_content_ui(ui, appearance, 0);
                     return;
                 }
                 // The gutter sits outside the content so copy-mode cell
@@ -2382,22 +2341,11 @@ where
                     origin + egui::vec2(gutter_width, 0.0),
                     egui::vec2((ui.available_width() - gutter_width).max(0.0), height),
                 );
-                let style = self.config.preview_line_numbers;
-                let numbers = ui
-                    .scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(content)
-                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
-                        |ui| self.preview_content_ui(ui, appearance, style),
-                    )
-                    .inner;
-                let sizes = self.preview_row_sizes();
-                paint_line_numbers(
-                    ui,
-                    egui::Rect::from_min_size(origin, egui::vec2(gutter_width, height)),
-                    &numbers,
-                    &sizes,
-                    appearance,
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(content)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| self.preview_content_ui(ui, appearance, gutter_columns),
                 );
                 if self.preview_gutter_columns() != gutter_columns {
                     // The next frame requests the preview at the new width.
@@ -2418,45 +2366,44 @@ where
             _ => None,
         }
     }
-    /// How large each row of the displayed preview is drawn, from its top.
-    /// Empty when every row is text-sized.
-    fn preview_row_sizes(&self) -> Vec<preview::RowSize> {
-        let rows = self.visible_preview_rows;
-        if let Some(copy) = &self.preview_viewport {
-            return copy.row_sizes(rows);
-        }
-        match self.preview.as_ref().and_then(|p| p.document.as_ref()) {
-            Some(Ok(document)) => {
-                let sizes = preview::row_sizes(document, rows);
-                if sizes.iter().all(|size| *size == preview::RowSize::TEXT) {
-                    Vec::new()
-                } else {
-                    sizes
-                }
-            }
-            _ => Vec::new(),
-        }
-    }
-    /// Paint the preview document and return its gutter numbers, one per
-    /// viewport row, when `numbers` is not `Off`.
+    /// Paint the preview document, with its lines numbered in as many cells
+    /// left of it as `gutter`.
     fn preview_content_ui(
         &mut self,
         ui: &mut egui::Ui,
         appearance: &Appearance,
-        numbers: PreviewLineNumbers,
-    ) -> Vec<Option<crate::preview_copy::GutterNumber>> {
+        gutter: usize,
+    ) {
         let rows = self.visible_preview_rows;
         if let Some(copy) = &mut self.preview_viewport {
             self.preview_rendered = true;
             let painter = self.page_painter.as_deref();
-            copy.paint_layers(ui, appearance, rows, self.preview_focus, painter);
+            let numbered = (gutter > 0).then_some((self.config.preview_line_numbers, gutter));
+            copy.paint_layers(ui, appearance, rows, self.preview_focus, numbered, painter);
             self.scroll_offset = copy.top as usize;
-            if numbers == PreviewLineNumbers::Off {
-                return Vec::new();
+            if gutter > 0 {
+                self.preview_line_count = copy.line_count();
             }
-            self.preview_line_count = copy.line_count();
-            return copy.line_numbers(rows, numbers, self.preview_focus);
+            return;
         }
+        // Without a viewport the preview is unfocused, so its numbers are the
+        // page's absolute lines.
+        let lines = self.page_lines().filter(|_| gutter > 0);
+        let total = lines.map(|lines| lines.total);
+        let gutter = lines.map(|lines| preview::Gutter {
+            columns: gutter,
+            numbers: lines
+                .starts
+                .iter()
+                .map(|line| {
+                    line.map(|line| crate::preview_copy::GutterNumber {
+                        text: (line + 1).to_string(),
+                        current: false,
+                        left_aligned: false,
+                    })
+                })
+                .collect(),
+        });
         match self
             .preview
             .as_ref()
@@ -2465,35 +2412,16 @@ where
             Some(Ok(document)) => {
                 self.preview_rendered = true;
                 let (document, painter) = (Cow::Borrowed(document), self.page_painter.as_deref());
-                preview::paint_page(ui, document, Vec::new(), appearance, rows, painter);
+                preview::paint_page(ui, document, Vec::new(), appearance, rows, gutter, painter);
             }
             Some(Err(error)) => {
                 ui.colored_label(appearance.palette.error, error);
             }
             None => {}
         }
-        // Without a viewport the preview is unfocused, so its numbers are the
-        // page's absolute lines.
-        let Some(lines) = self
-            .page_lines()
-            .filter(|_| numbers != PreviewLineNumbers::Off)
-        else {
-            return Vec::new();
-        };
-        let total = lines.total;
-        let gutter = lines
-            .starts
-            .iter()
-            .map(|line| {
-                line.map(|line| crate::preview_copy::GutterNumber {
-                    text: (line + 1).to_string(),
-                    current: false,
-                    left_aligned: false,
-                })
-            })
-            .collect();
-        self.preview_line_count = total;
-        gutter
+        if let Some(total) = total {
+            self.preview_line_count = total;
+        }
     }
     /// Height of one result: a line, or a card when the source has a row template.
     fn result_row_height(&self, ctx: &egui::Context, appearance: &Appearance) -> f32 {

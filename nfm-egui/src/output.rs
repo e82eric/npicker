@@ -409,7 +409,7 @@ impl Output {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             if let Some(viewport) = &mut self.viewport {
                 let painter = self.page_painter.as_deref();
-                viewport.paint_layers(ui, appearance, rows, focused, painter);
+                viewport.paint_layers(ui, appearance, rows, focused, None, painter);
             }
         });
         self.following = !self.config.from_start && self.at_end(rows);
@@ -470,7 +470,7 @@ impl Output {
                                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
                                 |ui| {
                                     let painter = self.page_painter.as_deref();
-                                    viewport.paint_layers(ui, appearance, rows, interactive, painter)
+                                    viewport.paint_layers(ui, appearance, rows, interactive, None, painter)
                                 },
                             );
                         }

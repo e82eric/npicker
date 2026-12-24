@@ -6,7 +6,7 @@
 //! given it. What is not made of cells is still drawn here, around the host's
 //! drawing: see [`GridPage`].
 use crate::figure::GridFigure;
-use crate::preview::PreviewCell;
+use crate::preview::{Gutter, PreviewCell};
 use crate::{Appearance, preview};
 use egui::{Color32, Rect, Vec2, vec2};
 use std::sync::Arc;
@@ -34,6 +34,9 @@ pub struct PaintedPage {
 
 /// A page of cells as it is drawn, with everything marked in it.
 ///
+/// Its first columns can have the numbers of its lines. The rest is the text,
+/// and where figures and fills are is counted from the top left of that.
+///
 /// From the bottom up: `fills`, the cells, which are the host's, the figures
 /// and the lines under headings, and then the cells that have text on a
 /// figure once more. Rows are all of one height: a host does not draw larger
@@ -41,6 +44,8 @@ pub struct PaintedPage {
 #[derive(Clone, Debug)]
 pub struct GridPage {
     pub columns: usize,
+    /// How many of the columns have line numbers in place of text.
+    pub leading: usize,
     /// The rows the pane has. There can be cells for fewer.
     pub rows: usize,
     pub cells: Vec<PreviewCell>,
@@ -51,7 +56,7 @@ pub struct GridPage {
     /// The color of the page's text, for text that has no other.
     pub foreground: Color32,
     pub figures: Vec<GridFigure>,
-    /// What is filled behind the cells, from the page's top left: a selection
+    /// What is filled behind the cells, from the text's top left: a selection
     /// reaches the pane's edge, past the last column.
     pub fills: Vec<(Rect, Color32)>,
 }
@@ -59,6 +64,7 @@ impl Default for GridPage {
     fn default() -> Self {
         Self {
             columns: 0,
+            leading: 0,
             rows: 0,
             cells: Vec::new(),
             cell: Vec2::ZERO,
@@ -77,11 +83,56 @@ impl GridPage {
             .take(self.rows)
             .enumerate()
     }
+    /// Put the numbers of `gutter` in columns before the text.
+    pub(crate) fn number(&mut self, gutter: &Gutter, palette: &crate::Palette) {
+        let columns = self.columns.max(1);
+        let lines = self.cells.len().div_ceil(columns).max(gutter.numbers.len());
+        let mut text = std::mem::take(&mut self.cells).into_iter();
+        let cell = PreviewCell {
+            text: " ".into(),
+            foreground: self.foreground,
+            background: self.background,
+            ..Default::default()
+        };
+        self.cells.reserve(lines.min(self.rows) * (gutter.columns + columns));
+        for y in 0..lines.min(self.rows) {
+            let mut before = vec![cell.clone(); gutter.columns];
+            if let Some(Some(number)) = gutter.numbers.get(y) {
+                // The last column is always empty.
+                let room = gutter.columns.saturating_sub(1);
+                let digits = number.text.len();
+                let start = match number.left_aligned {
+                    true => 0,
+                    false => room.saturating_sub(digits),
+                };
+                let shown = number.text.chars().skip(digits.saturating_sub(room));
+                for (cell, digit) in before[start..].iter_mut().zip(shown) {
+                    cell.text = digit.into();
+                    (cell.bold, cell.foreground) = match number.current {
+                        true => (true, palette.text),
+                        false => (false, palette.muted),
+                    };
+                }
+            }
+            self.cells.append(&mut before);
+            let shown = self.cells.len() + columns;
+            self.cells.extend(text.by_ref().take(columns));
+            self.cells.resize(shown, cell.clone());
+        }
+        self.leading = gutter.columns;
+        self.columns = gutter.columns + columns;
+    }
+    /// The cells of its text alone.
+    pub(crate) fn text(&self) -> Vec<PreviewCell> {
+        let text = self.cells.chunks(self.columns.max(1));
+        text.flat_map(|row| row.iter().skip(self.leading).cloned()).collect()
+    }
     /// Where the cells are that have text on a figure, such as labels, from
-    /// the page's top left. Those beside each other are one rectangle.
+    /// the text's top left. Those beside each other are one rectangle.
     fn text_on_figures(&self) -> Vec<Rect> {
         let mut found = Vec::new();
         for (y, row) in self.lines() {
+            let row = row.get(self.leading..).unwrap_or_default();
             for figure in self.figures.iter().filter(|figure| figure.has_row(y)) {
                 let first = figure.column.max(0) as usize;
                 let end = (figure.column + figure.columns as isize).clamp(0, row.len() as isize);
@@ -121,9 +172,11 @@ pub(crate) fn paint(
 ) -> bool {
     let scale = ui.ctx().pixels_per_point();
     let origin = (ui.cursor().min.to_vec2() * scale).round() / scale;
+    // Line numbers are to the left of the room there is for the text.
+    let left = origin - vec2(page.leading as f32 * page.cell.x, 0.0);
     let whole = |page: &GridPage| {
         let size = vec2(page.columns as f32, page.rows as f32) * page.cell;
-        Rect::from_min_size(origin.to_pos2(), size)
+        Rect::from_min_size(left.to_pos2(), size)
     };
     let Some(painted) = painter.paint(ui.ctx(), whole(page), page.clone()) else {
         return false;
@@ -135,24 +188,29 @@ pub(crate) fn paint(
     }
 
     let PaintedPage { shape, page } = painted;
+    let within = Rect::from_min_max(left.to_pos2(), pane.max).intersect(ui.clip_rect());
+    // An earlier page may have had fewer columns of numbers.
+    let origin = left + vec2(page.leading as f32 * page.cell.x, 0.0);
+    let pane = Rect::from_min_max(origin.to_pos2(), pane.max);
     let clip = pane.intersect(ui.clip_rect());
     let painter = ui.painter().with_clip_rect(clip);
     for (rect, color) in &page.fills {
         painter.rect_filled(rect.translate(origin), 0.0, *color);
     }
-    painter.add(shape.clone());
+    ui.painter().with_clip_rect(within).add(shape.clone());
     for (y, row) in page.lines() {
         let at = origin + vec2(0.0, y as f32 * page.cell.y);
         // A page made for a taller pane ends where this one does.
-        let rect = Rect::from_min_size(at.to_pos2(), vec2(width, page.cell.y)).intersect(pane);
+        let rect = Rect::from_min_size(at.to_pos2(), vec2(pane.width(), page.cell.y)).intersect(pane);
         if !rect.is_positive() {
             break;
         }
         for figure in page.figures.iter().filter(|figure| figure.has_row(y)) {
             figure.paint_row(ui, rect, y, page.cell, appearance);
         }
-        let across = page.columns as f32 * page.cell.x;
-        preview::paint_foot(&painter, rect, page.cell.y, across, row);
+        let across = (page.columns - page.leading) as f32 * page.cell.x;
+        let text = row.get(page.leading..).unwrap_or_default();
+        preview::paint_foot(&painter, rect, page.cell.y, across, text);
     }
     for cells in page.text_on_figures() {
         let clip = cells.translate(origin).intersect(clip);
@@ -168,6 +226,7 @@ mod tests {
     use super::*;
     use crate::figure::{Drawing, Figure};
     use crate::preview::Preview;
+    use crate::preview_copy::GutterNumber;
     use crate::styled_document::Foot;
     use egui::{Context, Shape, pos2};
     use std::borrow::Cow;
@@ -257,6 +316,15 @@ mod tests {
         scale: f32,
         painter: Option<&Fake>,
     ) -> (Vec<(Rect, Shape)>, egui::Pos2) {
+        draw_beside(None, page, at, scale, painter)
+    }
+    fn draw_beside(
+        gutter: Option<Gutter>,
+        page: &Preview,
+        at: egui::Pos2,
+        scale: f32,
+        painter: Option<&Fake>,
+    ) -> (Vec<(Rect, Shape)>, egui::Pos2) {
         let ctx = Context::default();
         ctx.set_pixels_per_point(scale);
         let mut next = at;
@@ -269,7 +337,8 @@ mod tests {
                     FILL,
                 )];
                 let painter = painter.map(|painter| painter as &dyn PagePainter);
-                preview::paint_page(ui, Cow::Borrowed(page), fills, &appearance(), 3, painter);
+                let (page, gutter) = (Cow::Borrowed(page), gutter.clone());
+                preview::paint_page(ui, page, fills, &appearance(), 3, gutter, painter);
                 next = ui.cursor().min;
             });
         });
@@ -432,6 +501,86 @@ mod tests {
         let (shapes, next) = draw(&page("a"), pos2(0.0, 0.0), 1.0, Some(&painter));
         assert_eq!(seen(&shapes), [("grid", rect(0.0, 0.0, 80.0, 60.0))]);
         assert_eq!(next.y, 60.0);
+    }
+
+    /// Numbers for the first and the last of three rows, in `columns` cells.
+    fn gutter(columns: usize) -> Gutter {
+        let number = |text: &str, current| {
+            let text = text.into();
+            Some(GutterNumber { text, current, left_aligned: current })
+        };
+        Gutter { columns, numbers: vec![number("9", false), None, number("10", true)] }
+    }
+
+    #[test]
+    fn a_host_draws_line_numbers_in_cells_before_the_text() {
+        let painter = Fake::default();
+        let at = pos2(50.0, 0.0);
+        let page = page("a|b");
+        let (shapes, next) = draw_beside(Some(gutter(4)), &page, at, 1.0, Some(&painter));
+        // All but the cells is where it is without numbers.
+        assert_eq!(
+            seen(&shapes),
+            [
+                ("fill", rect(50.0, 20.0, 100.0, 20.0)),
+                ("grid", rect(10.0, 0.0, 120.0, 60.0)),
+                ("line", rect(50.0, 19.0, 80.0, 0.0)),
+                ("figure", rect(70.0, 20.0, 60.0, 20.0)),
+                ("figure", rect(70.0, 40.0, 60.0, 20.0)),
+                ("grid", rect(80.0, 20.0, 20.0, 20.0)),
+            ]
+        );
+        assert_eq!(next, draw(&page, at, 1.0, None).1);
+        let asked = painter.asked.borrow().last().unwrap().1.clone();
+        assert_eq!((asked.columns, asked.leading, asked.cells.len()), (12, 4, 36));
+        let rows: Vec<String> = asked
+            .cells
+            .chunks(12)
+            .map(|row| row[..4].iter().map(|cell| cell.text.as_str()).collect())
+            .collect();
+        assert_eq!(rows, ["  9 ", "    ", "10  "]);
+        let palette = Appearance::default().palette;
+        assert_eq!((asked.cells[2].foreground, asked.cells[2].bold), (palette.muted, false));
+        assert_eq!((asked.cells[24].foreground, asked.cells[24].bold), (palette.text, true));
+        let Preview::Grid { cells, .. } = &page else {
+            unreachable!()
+        };
+        assert_eq!(&asked.text(), cells);
+
+        // One that the host leaves is as it is without a host.
+        let leaves = Fake { leaves: true, ..Default::default() };
+        let left = draw_beside(Some(gutter(4)), &page, at, 1.0, Some(&leaves));
+        assert_eq!(left, draw_beside(Some(gutter(4)), &page, at, 1.0, None));
+        let numbers = left.0.iter().filter_map(|(_, shape)| match shape {
+            Shape::Text(text) if text.pos.x < 50.0 => Some(text.galley.text()),
+            _ => None,
+        });
+        assert_eq!(numbers.collect::<Vec<_>>(), ["9", "10"]);
+    }
+
+    #[test]
+    fn a_page_with_fewer_columns_of_numbers_keeps_its_own() {
+        let earlier = Fake::default();
+        draw_beside(Some(gutter(3)), &page("a"), pos2(50.0, 0.0), 1.0, Some(&earlier));
+        let ready = Some(earlier.asked.borrow()[0].1.clone());
+        let painter = Fake { ready, ..Default::default() };
+        let (shapes, _) = draw_beside(Some(gutter(4)), &page(" "), pos2(60.0, 0.0), 1.0, Some(&painter));
+        // Both start at the left edge, at 20.
+        assert_eq!(
+            seen(&shapes)[1..3],
+            [("grid", rect(20.0, 0.0, 120.0, 60.0)), ("line", rect(50.0, 19.0, 80.0, 0.0))]
+        );
+    }
+
+    #[test]
+    fn numbers_of_a_page_with_fewer_lines_and_too_many_digits_stay_in_their_cells() {
+        let mut page = GridPage { columns: 2, rows: 4, cells: vec![PreviewCell::default(); 2], ..Default::default() };
+        let mut numbers = gutter(3).numbers;
+        numbers[0].as_mut().unwrap().text = "1234".into();
+        page.number(&Gutter { columns: 3, numbers }, &Appearance::default().palette);
+        assert_eq!((page.columns, page.cells.len()), (5, 15));
+        let first: String = page.cells[..3].iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(first, "34 ");
     }
 
     #[test]
