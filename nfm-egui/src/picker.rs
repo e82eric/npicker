@@ -4760,7 +4760,7 @@ mod query_parity_tests {
                 move |request: PreviewRequest<nfm_picker_sources::structured::StructuredPickerItem>,
                       _: crate::Cancellation| {
                     record.lock().unwrap().push(request.wrap_text);
-                    Ok(Preview::Text("one\n§".into()))
+                    Ok(Preview::Text("one\ntwo".into()))
                 },
             ),
         );
