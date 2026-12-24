@@ -466,6 +466,61 @@ mod tests {
         );
     }
 
+    /// At a scale that is no whole number a cell of whole pixels is not a
+    /// whole number of points, and a pane of exactly so many cells has them
+    /// all, wherever it is.
+    #[test]
+    fn a_pane_has_the_columns_and_rows_it_was_made_for_at_any_scale() {
+        use crate::{Output, OutputConfig, OutputWriter};
+        use std::rc::Rc;
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            for (width, height) in [(7.0, 15.0), (10.0, 21.0), (13.0, 27.0)] {
+                for columns in [20_usize, 41, 83, 100, 119] {
+                    let ctx = Context::default();
+                    ctx.set_pixels_per_point(scale);
+                    let mut appearance = appearance();
+                    appearance.typography.cell_width = width / scale;
+                    appearance.typography.page_row_height = Some(height / scale);
+                    let writer = OutputWriter::new();
+                    let text = "x".repeat(1000) + &"\ny".repeat(100);
+                    writer.publish(crate::styled_document::StyledDocument::from_text(&text));
+                    let config = OutputConfig {
+                        from_start: true,
+                        ..Default::default()
+                    };
+                    let mut output = Output::new("scaled", config, writer);
+                    let painter = Rc::new(Fake::default());
+                    output.set_page_painter(Some(painter.clone()));
+                    let at = pos2(317.0 / scale, 203.0 / scale);
+                    let size = vec2(columns as f32 * width, 17.0 * height) / scale;
+                    let mut frame = ctx.run_ui(Default::default(), |ui| {
+                        let at = Rect::from_min_size(at, size);
+                        output.paint_in(ui, at, &appearance, true, true);
+                    });
+                    frame.textures_delta.clear();
+                    let asked = painter.asked.borrow();
+                    let (rect, page) = asked.last().unwrap();
+                    let what = format!("{columns} cells of {width} at {scale}");
+                    assert_eq!((page.columns, page.rows), (columns, 17), "{what}");
+                    let full = |cell: &PreviewCell| cell.text == "x";
+                    assert!(page.cells[..columns].iter().all(full), "{what}");
+                    // The host draws it in as many whole pixels.
+                    let pixels = [
+                        rect.left(),
+                        rect.top(),
+                        rect.width(),
+                        rect.height(),
+                        page.cell.x,
+                        page.cell.y,
+                    ];
+                    for side in pixels.map(|side| side * scale) {
+                        assert!((side - side.round()).abs() < 0.01, "{what}: {side}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_output_page_gives_the_host_what_is_marked_in_it() {
         use crate::{Output, OutputConfig, OutputWriter};

@@ -2275,7 +2275,7 @@ where
     fn refresh_preview(&mut self, width: f32, appearance: &Appearance) {
         let cell_width = appearance.typography.cell_width.max(1.0);
         let width = width - self.preview_gutter_columns() as f32 * cell_width;
-        let columns = (width / cell_width).floor().clamp(1.0, 4096.0) as u16;
+        let columns = appearance.typography.page_columns(width) as u16;
         let rows = self.visible_preview_rows.clamp(1, u16::MAX as usize) as u16;
         let cell = egui::vec2(cell_width, self.preview_row_height);
         let cell_bits = [cell.x.to_bits(), cell.y.to_bits()];

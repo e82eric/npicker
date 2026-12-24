@@ -317,8 +317,8 @@ impl Output {
             appearance.typography.cell_width.max(1.0),
             appearance.typography.page_row(ctx).max(1.0),
         );
-        let rows = ((size.y / cell.y).floor() as usize).max(1);
-        let columns = (size.x / cell.x).floor().clamp(1.0, 4096.0) as usize;
+        let rows = appearance.typography.page_rows(ctx, size.y);
+        let columns = appearance.typography.page_columns(size.x);
         (columns, rows, cell)
     }
     /// Take the keys typed this frame, for the page as it is shown in a pane

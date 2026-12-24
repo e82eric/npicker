@@ -122,6 +122,20 @@ impl Typography {
         (height * scale).round().max(1.0) / scale
     }
 
+    /// How many of a page's columns there are in `width` points. A cell of
+    /// whole pixels is seldom a whole number of points, so a width that is
+    /// exactly so many cells may come out a little less than that.
+    pub fn page_columns(&self, width: f32) -> usize {
+        (width / self.cell_width.max(1.0) + 0.01)
+            .floor()
+            .clamp(1.0, 4096.0) as usize
+    }
+
+    /// How many of a page's rows there are in `height` points, at least one.
+    pub fn page_rows(&self, ctx: &egui::Context, height: f32) -> usize {
+        ((height / self.page_row(ctx).max(1.0) + 0.01).floor() as usize).max(1)
+    }
+
     /// Height of a page's row drawn `scale` times the text size, such as a
     /// heading, on whole physical pixels.
     pub fn scaled_preview_row_height(&self, ctx: &egui::Context, scale: f32) -> f32 {

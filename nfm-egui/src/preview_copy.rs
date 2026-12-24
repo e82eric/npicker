@@ -2151,9 +2151,8 @@ impl PreviewCopyMode {
         painter: Option<&dyn PagePainter>,
     ) {
         let previous_columns = self.viewport_columns;
-        self.viewport_columns = (ui.available_width() / appearance.typography.cell_width.max(1.0))
-            .floor()
-            .max(1.0) as u32;
+        let width = appearance.typography.page_columns(ui.available_width()) as u32;
+        self.viewport_columns = width;
         if !decorations {
             if let Some(document) = self.viewport(rows, appearance) {
                 let document = Cow::Owned(document);
@@ -2165,9 +2164,6 @@ impl PreviewCopyMode {
         if self.quick_select.is_none() {
             self.reveal(rows);
         }
-        let width = (ui.available_width() / appearance.typography.cell_width.max(1.0))
-            .floor()
-            .max(1.0) as u32;
         if self.quick_select.is_none() && self.mode.cursor.x < self.left {
             self.left = self.mode.cursor.x;
         }
