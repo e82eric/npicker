@@ -2239,10 +2239,7 @@ impl PreviewCopyMode {
             }
             let left = self.left as usize;
             let visible = columns.saturating_sub(left).min(width as usize).max(1);
-            let cells = cells
-                .chunks(columns)
-                .flat_map(|row| row.iter().skip(left).take(visible).cloned())
-                .collect();
+            let cells = cut(cells, columns, left, visible);
             let status = format!("QUICK SELECT  {} · Esc", quick.status_text());
             let status_rect = egui::Rect::from_min_size(
                 ui.cursor().min,
@@ -2477,10 +2474,7 @@ impl PreviewCopyMode {
         }
         let left = self.left as usize;
         let visible = (columns.saturating_sub(left)).min(width as usize).max(1);
-        let cells = cells
-            .chunks(columns)
-            .flat_map(|row| row.iter().skip(left).take(visible).cloned())
-            .collect();
+        let cells = cut(cells, columns, left, visible);
         let start = ui.cursor().min;
         preview::paint_page(
             ui,
@@ -2536,6 +2530,19 @@ impl PreviewCopyMode {
         );
         painter.galley(pos, galley, appearance.palette.accent);
     }
+}
+/// The `visible` columns from `left` on of a page of `columns`.
+fn cut(cells: Vec<preview::PreviewCell>, columns: usize, left: usize, visible: usize) -> Vec<preview::PreviewCell> {
+    if (left, visible) == (0, columns) {
+        return cells;
+    }
+    let shown = left..left + visible;
+    cells
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| shown.contains(&(at % columns)))
+        .map(|(_, cell)| cell)
+        .collect()
 }
 struct SearchJob {
     revision: u64,
@@ -2696,5 +2703,26 @@ mod line_number_tests {
             texts(&copy.line_numbers(2, Style::Absolute, false)),
             [Some("2"), Some("3")]
         );
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_cut_to_the_columns_that_are_seen() {
+        let cells: Vec<_> = "abcdefgh"
+            .chars()
+            .map(|c| preview::PreviewCell { text: c.into(), ..Default::default() })
+            .collect();
+        let seen = |left, visible| {
+            let cut = cut(cells.clone(), 4, left, visible);
+            cut.into_iter().map(|cell| cell.text).collect::<String>()
+        };
+        assert_eq!(seen(0, 4), "abcdefgh");
+        assert_eq!(seen(0, 3), "abcefg");
+        assert_eq!(seen(1, 2), "bcfg");
+        assert_eq!(seen(3, 1), "dh");
     }
 }
