@@ -388,7 +388,7 @@ fn paint_line_numbers(
     appearance: &Appearance,
 ) {
     let typography = &appearance.typography;
-    let row_height = typography.preview_row_height(ui.ctx());
+    let row_height = typography.page_row(ui.ctx());
     let right = rect.right() - typography.cell_width.max(1.0);
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     // Rows drawn larger than the text, such as headings, are taller: a
@@ -786,7 +786,9 @@ pub struct Picker<S: ItemsSource + Send + Sync + 'static> {
     focus_query: bool,
     closed: bool,
     preview: Option<PreviewWorker<S::Item>>,
-    preview_key: Option<(u64, usize, u16, u16, usize, u32, u32)>,
+    preview_key: Option<(u64, usize, u16, u16, usize, u32, u32, [u32; 2])>,
+    /// How tall a row of the preview was when the picker was last shown.
+    preview_row_height: f32,
     scroll_offset: usize,
     error: Option<String>,
     visible_result_rows: usize,
@@ -899,6 +901,7 @@ where
             closed: false,
             preview: None,
             preview_key: None,
+            preview_row_height: crate::styled_document::USUAL_CELL.y,
             scroll_offset: 0,
             error: None,
             visible_result_rows: 7,
@@ -2265,6 +2268,8 @@ where
         let width = width - self.preview_gutter_columns() as f32 * cell_width;
         let columns = (width / cell_width).floor().clamp(1.0, 4096.0) as u16;
         let rows = self.visible_preview_rows.clamp(1, u16::MAX as usize) as u16;
+        let cell = egui::vec2(cell_width, self.preview_row_height);
+        let cell_bits = [cell.x.to_bits(), cell.y.to_bits()];
         if self.preview_viewport.is_some() {
             // Passive previews also cache a copy viewport for scrolling. That
             // cache must not suppress width-aware provider requests on resize.
@@ -2272,7 +2277,7 @@ where
                 || self.preview.is_none()
                 || self
                     .preview_key
-                    .is_some_and(|key| key.2 == columns && key.3 == rows)
+                    .is_some_and(|key| key.2 == columns && key.3 == rows && key.7 == cell_bits)
             {
                 return;
             }
@@ -2313,6 +2318,7 @@ where
             self.scroll_offset,
             u32::from_le_bytes(foreground.to_array()),
             u32::from_le_bytes(background.to_array()),
+            cell_bits,
         );
         if self.preview_key != Some(key) {
             self.preview_key = Some(key);
@@ -2322,6 +2328,7 @@ where
                 selection,
                 columns,
                 rows,
+                cell,
                 scroll_offset: self.scroll_offset,
                 foreground,
                 background,
@@ -2340,7 +2347,7 @@ where
         // Allocate every row, including loading/empty/short documents, so the
         // query and selected row never move when asynchronous content arrives.
         let height =
-            self.visible_preview_rows as f32 * appearance.typography.preview_row_height(ui.ctx());
+            self.visible_preview_rows as f32 * appearance.typography.page_row(ui.ctx());
         self.preview_rect = Some(
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height))
                 .intersect(ui.clip_rect()),
@@ -3138,7 +3145,8 @@ where
                 .collect();
             displayed.snapshot.header(&self.query, rows.iter().copied()).unwrap_or_default()
         });
-        let preview_row_height = appearance.typography.preview_row_height(ctx);
+        let preview_row_height = appearance.typography.page_row(ctx);
+        self.preview_row_height = preview_row_height;
         let remaining = (available
             - row_height
             - self.visible_result_rows as f32 * result_height

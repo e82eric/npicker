@@ -119,6 +119,8 @@ pub struct PreviewRequest<T> {
     pub initial_page: bool,
     pub columns: u16,
     pub rows: u16,
+    /// The size of a cell, in points: a figure takes the rows it needs of them.
+    pub cell: egui::Vec2,
     /// Row offset from the start of the document.
     pub scroll_offset: usize,
     pub foreground: Color32,
@@ -392,7 +394,7 @@ impl<T> Drop for PreviewWorker<T> {
 /// Paint a page. Text never reaches here: the worker pages it as a grid.
 pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearance, rows: usize) {
     let typography = &appearance.typography;
-    let row_height = typography.preview_row_height(ui.ctx());
+    let row_height = typography.page_row(ui.ctx());
     match preview {
         Preview::Empty | Preview::Text(_) => {}
         Preview::Image(image) => {
@@ -798,6 +800,7 @@ mod tests {
             },
             columns: 40,
             rows: 12,
+            cell: egui::vec2(8.5, 20.0),
             scroll_offset: 0,
             foreground: Color32::WHITE,
             background: Color32::BLACK,
@@ -885,6 +888,7 @@ mod retention_tests {
             },
             columns: 40,
             rows: 12,
+            cell: egui::vec2(8.5, 20.0),
             scroll_offset: index,
             foreground: Color32::WHITE,
             background: Color32::BLACK,
@@ -954,6 +958,7 @@ mod text_tests {
             },
             columns: 40,
             rows: 3,
+            cell: egui::vec2(8.5, 20.0),
             scroll_offset,
             foreground: Color32::RED,
             background: Color32::BLACK,

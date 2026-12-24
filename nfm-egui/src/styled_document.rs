@@ -110,7 +110,7 @@ pub struct DocumentBuilder {
 }
 /// The cell a document is laid out for when nothing says how large it is, in
 /// points: only figures take up more or fewer rows for it.
-const USUAL_CELL: egui::Vec2 = egui::vec2(8.5, 20.0);
+pub(crate) const USUAL_CELL: egui::Vec2 = egui::vec2(8.5, 20.0);
 /// The largest size a line is drawn at, as a multiple of the text size.
 pub const MAX_LINE_SCALE: f32 = 4.0;
 /// A line's size as layouts use it: at least the text size, and finite.
@@ -689,6 +689,7 @@ impl StyledDocument {
         Ok(DocumentLayout {
             document: self.clone(),
             columns,
+            cell,
             rows,
             line_rows,
             figures,
@@ -809,6 +810,8 @@ struct PlacedFigure {
 pub struct DocumentLayout {
     document: Arc<StyledDocument>,
     columns: usize,
+    /// The cell its figures were given their rows for.
+    cell: egui::Vec2,
     rows: Vec<LayoutRow>,
     line_rows: Vec<usize>,
     /// From the top down.
@@ -1461,11 +1464,13 @@ impl<T: Clone + Send + 'static> PreviewProvider<T> for DocumentPreviewProvider<T
             .map_err(|_| "Document layout poisoned")?
             .clone();
         let layout = if let Some(layout) = cached.filter(|l| {
-            l.columns == request.columns as usize && Arc::ptr_eq(&l.document, &document)
+            l.columns == request.columns as usize
+                && l.cell == request.cell
+                && Arc::ptr_eq(&l.document, &document)
         }) {
             layout
         } else {
-            let layout = document.layout(request.columns as usize, &cancel)?;
+            let layout = document.layout_for(request.columns as usize, request.cell, &cancel)?;
             *self.layout.lock().map_err(|_| "Document layout poisoned")? = Some(layout.clone());
             layout
         };
@@ -1775,6 +1780,7 @@ mod tests {
             initial_page: true,
             columns,
             rows: 3,
+            cell: egui::vec2(8.5, 20.0),
             scroll_offset: 0,
             foreground: egui::Color32::WHITE,
             background: egui::Color32::BLACK,

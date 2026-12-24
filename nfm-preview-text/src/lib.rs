@@ -794,6 +794,7 @@ mod tests {
             initial_page: true,
             columns: 10,
             rows: 8,
+            cell: nfm_egui::egui::vec2(8.5, 20.0),
             scroll_offset: 0,
             foreground: Color32::WHITE,
             background: Color32::BLACK,

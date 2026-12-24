@@ -296,6 +296,7 @@ mod tests {
             },
             columns: 80,
             rows: 10,
+            cell: nfm_egui::egui::vec2(8.5, 20.0),
             scroll_offset: 0,
             foreground: nfm_egui::egui::Color32::WHITE,
             background: nfm_egui::egui::Color32::BLACK,

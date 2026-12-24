@@ -2249,7 +2249,7 @@ impl PreviewCopyMode {
                 ui.cursor().min,
                 egui::vec2(
                     ui.available_width(),
-                    rows as f32 * appearance.typography.preview_row_height(ui.ctx()),
+                    rows as f32 * appearance.typography.page_row(ui.ctx()),
                 ),
             );
             preview::paint(
@@ -2333,7 +2333,7 @@ impl PreviewCopyMode {
                 origin,
                 egui::vec2(
                     ui.available_width(),
-                    rows as f32 * appearance.typography.preview_row_height(ui.ctx()),
+                    rows as f32 * appearance.typography.page_row(ui.ctx()),
                 ),
             );
             let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
@@ -2505,7 +2505,7 @@ impl PreviewCopyMode {
             start,
             egui::vec2(
                 ui.available_width(),
-                rows as f32 * appearance.typography.preview_row_height(ui.ctx()),
+                rows as f32 * appearance.typography.page_row(ui.ctx()),
             ),
         );
         let Some((query, forward)) = &self.search_input else {

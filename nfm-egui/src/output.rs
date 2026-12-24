@@ -192,7 +192,7 @@ impl Output {
     /// The height, in points, the page asks for. Hosts that size a window to
     /// it add the placement's margins.
     pub fn height(&self, ctx: &Context, appearance: &Appearance) -> f32 {
-        self.config.rows.max(1) as f32 * appearance.typography.preview_row_height(ctx)
+        self.config.rows.max(1) as f32 * appearance.typography.page_row(ctx)
             + OUTPUT_FRAME_HEIGHT
     }
     /// Whether the keys typed so far are part of something unfinished, which
@@ -307,7 +307,7 @@ impl Output {
     fn fit(ctx: &Context, size: egui::Vec2, appearance: &Appearance) -> (usize, usize, egui::Vec2) {
         let cell = egui::vec2(
             appearance.typography.cell_width.max(1.0),
-            appearance.typography.preview_row_height(ctx).max(1.0),
+            appearance.typography.page_row(ctx).max(1.0),
         );
         let rows = ((size.y / cell.y).floor() as usize).max(1);
         let columns = (size.x / cell.x).floor().clamp(1.0, 4096.0) as usize;

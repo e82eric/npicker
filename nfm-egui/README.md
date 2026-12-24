@@ -204,6 +204,11 @@ Pass `Appearance` each frame. It contains an instance palette and normal/bold
 font IDs, logical cell width, and row height. Colors do not come from global
 terminal state. Hosts can use distinct themes for distinct controls.
 
+Rows of previews and output pages are as tall as a picker's, the font's height and
+some padding, unless `Typography::page_row_height` says how tall they are. A
+terminal gives its own cell here, so a page has its rows. `PreviewRequest::cell`
+tells a provider the cell a preview is drawn in.
+
 Copy exported font bytes and face indices into `FontFace`, register them into the
 host's existing `FontDefinitions`, then call `Context::set_fonts`. Registration
 adds a family without removing existing host fonts. Do this when fonts change,

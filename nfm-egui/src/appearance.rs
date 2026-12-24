@@ -89,6 +89,9 @@ pub struct Typography {
     /// Logical points, not framebuffer pixels.
     pub row_height: f32,
     pub cell_width: f32,
+    /// How tall the rows of pages are, of previews and output pages, in
+    /// points: a cell of the host's. `None` has them as tall as a picker's.
+    pub page_row_height: Option<f32>,
 }
 impl Default for Typography {
     fn default() -> Self {
@@ -97,20 +100,32 @@ impl Default for Typography {
             bold: FontId::monospace(14.0),
             row_height: 20.0,
             cell_width: 8.5,
+            page_row_height: None,
         }
     }
 }
 impl Typography {
-    /// Picker and preview rows share three logical points of padding on each side.
+    /// Rows of a picker's list and prompt, and those of pages that have no
+    /// height of their own, have three logical points of padding on each side.
     pub fn preview_row_height(&self, ctx: &egui::Context) -> f32 {
         let scale = ctx.pixels_per_point().max(0.01);
         ((self.preview_cell_height(ctx) + 6.0) * scale).round() / scale
     }
 
-    /// Height of a preview row drawn `scale` times the text size, such as a
+    /// Height of a row of a page, a preview or an output page, on whole
+    /// physical pixels.
+    pub fn page_row(&self, ctx: &egui::Context) -> f32 {
+        let Some(height) = self.page_row_height else {
+            return self.preview_row_height(ctx);
+        };
+        let scale = ctx.pixels_per_point().max(0.01);
+        (height * scale).round().max(1.0) / scale
+    }
+
+    /// Height of a page's row drawn `scale` times the text size, such as a
     /// heading, on whole physical pixels.
     pub fn scaled_preview_row_height(&self, ctx: &egui::Context, scale: f32) -> f32 {
-        let height = self.preview_row_height(ctx);
+        let height = self.page_row(ctx);
         if scale == 1.0 {
             return height;
         }
