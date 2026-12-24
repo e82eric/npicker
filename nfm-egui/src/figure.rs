@@ -240,6 +240,46 @@ mod tests {
             &|look| matches!(look, Look::Failed(why) if why != "no"),
         );
     }
+    /// 165 pixels in the middle of six rows of 32: half a pixel is left over.
+    #[test]
+    fn every_row_of_a_figure_has_it_in_the_same_place() {
+        let figure = Figure::new(
+            egui::vec2(260.0, 110.0),
+            "",
+            "",
+            Slow(mpsc::sync_channel(1).0, Mutex::new(mpsc::channel().1)),
+        );
+        let scale = 1.5;
+        let cell = egui::vec2(14.0, 32.0) / scale;
+        for first in 0..60 {
+            let grid = GridFigure {
+                figure: figure.clone(),
+                row: first,
+                rows: 6,
+                column: 0,
+                columns: 60,
+                tint: None,
+                outline: None,
+            };
+            let mut places = Vec::new();
+            // As npicker lays rows out, and beside text that a host draws.
+            let mut top = 49.0 / scale;
+            for row in 0..first as usize + 6 {
+                let other = 49.0 / scale + row as f32 * cell.y;
+                for top in [top, other] {
+                    let at = egui::pos2(41.0 / scale, top);
+                    let rect = egui::Rect::from_min_size(at, egui::vec2(600.0, cell.y));
+                    if grid.has_row(row) {
+                        let target = grid.target(rect, row, cell, scale);
+                        places.push(((target.min.to_vec2() * scale).round(), target.size()));
+                    }
+                }
+                top += cell.y;
+            }
+            assert_eq!(places.len(), 12);
+            assert!(places.iter().all(|place| *place == places[0]), "{places:?}");
+        }
+    }
     #[test]
     fn a_figure_is_as_large_as_it_is_and_no_wider_than_its_room() {
         let figure = Figure::new(
@@ -283,20 +323,12 @@ impl GridFigure {
         let row = row as isize;
         row >= self.row && row < self.row + self.rows as isize
     }
-    /// Draw the part of it in page row `row`, which is drawn at `rect`.
-    pub(crate) fn paint_row(
-        &self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        row: usize,
-        cell: Vec2,
-        appearance: &crate::Appearance,
-    ) {
-        let ctx = ui.ctx();
-        let pixel = |point: f32| {
-            let scale = ctx.pixels_per_point();
-            (point * scale).round() / scale
-        };
+    /// Where the whole of it is drawn, on whole pixels, as each of the rows it
+    /// is in works out: `row` is one of them, and `rect` is that row's.
+    fn target(&self, rect: egui::Rect, row: usize, cell: Vec2, scale: f32) -> egui::Rect {
+        // What is halfway between two pixels, as a middle often is, comes out
+        // a little to either side of that. All its rows take the same one.
+        let pixel = |point: f32| (point * scale + 0.01).round() / scale;
         let place = egui::Rect::from_min_size(
             rect.min
                 + egui::vec2(
@@ -310,7 +342,21 @@ impl GridFigure {
         size *= (place.height() / size.y).min(1.0);
         let size = egui::vec2(pixel(size.x).max(1.0), pixel(size.y).max(1.0));
         let at = egui::pos2(pixel(place.left()), pixel(place.center().y - size.y / 2.0));
-        let target = egui::Rect::from_min_size(at, size);
+        egui::Rect::from_min_size(at, size)
+    }
+
+    /// Draw the part of it in page row `row`, which is drawn at `rect`.
+    pub(crate) fn paint_row(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        row: usize,
+        cell: Vec2,
+        appearance: &crate::Appearance,
+    ) {
+        let ctx = ui.ctx();
+        let target = self.target(rect, row, cell, ctx.pixels_per_point());
+        let size = target.size();
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let say = |text: String| {
             let palette = &appearance.palette;
