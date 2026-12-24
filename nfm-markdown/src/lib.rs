@@ -23,8 +23,8 @@ pub const STRIKE: u8 = 4;
 pub const FAINT: u8 = 32;
 /// Text that is there to be found and is not seen, as a figure's is.
 const INVISIBLE: u8 = 16;
-/// The room under a heading, in rows of text: less than the blank row between
-/// other blocks, so it is nearer what it is the heading of than what is above.
+/// Less than the blank row between other blocks, so a heading is nearer what
+/// it is the heading of than what is above.
 const HEADING_SPACE: f32 = 0.5;
 
 /// Colors for markdown; `None` uses the preview's text color.
@@ -39,6 +39,9 @@ pub struct Theme {
     /// The line across the pane under a heading of the first two levels.
     /// `None` underlines the first level's text instead.
     pub heading_line: Option<Color32>,
+    /// The room under a heading, in rows of text, as part of its row and in
+    /// place of a blank row. With none, what follows is right under it.
+    pub heading_space: f32,
     /// Inline code, and fenced code that isn't highlighted.
     pub code: Color32,
     pub code_background: Option<Color32>,
@@ -72,6 +75,7 @@ impl Default for Theme {
             ],
             heading_scales: vec![1.5, 1.2],
             heading_line: Some(Color32::from_rgb(0x66, 0x5c, 0x54)),
+            heading_space: HEADING_SPACE,
             code: Color32::from_rgb(0xfe, 0x80, 0x19),
             code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
             inline_code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
@@ -864,7 +868,7 @@ impl<'a> Markdown<'a> {
                         .theme
                         .heading_line
                         .filter(|_| matches!(level, HeadingLevel::H1 | HeadingLevel::H2)),
-                    space: if self.quoted() { 0.0 } else { HEADING_SPACE },
+                    space: if self.quoted() { 0.0 } else { self.theme.heading_space },
                 });
             }
             Tag::BlockQuote(kind) => {
@@ -1404,6 +1408,19 @@ mod tests {
                 (text.trim().to_string(), layout.row_height(row))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_heading_with_no_room_under_it_is_a_row_as_tall_as_the_text() {
+        let mut writer = DocumentWriter::default();
+        let theme = Theme { heading_space: 0.0, heading_scales: vec![], ..Default::default() };
+        writer.markdown("above\n\n## Two\n\nbelow", &theme);
+        let layout = writer.finish().layout(40, &nfm_egui::Cancellation::never()).unwrap();
+        // No blank row takes the place of the room.
+        assert_eq!(layout.total_rows(), 5);
+        use nfm_egui::copy_document::CopyDocument;
+        assert!((0..5).all(|row| layout.row_height(row) == 1.0));
+        assert_eq!(layout.text_row(3).unwrap().unwrap().text.text.trim(), "below");
     }
 
     #[test]
