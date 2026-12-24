@@ -490,7 +490,13 @@ fn paint_grid(
     let typography = &appearance.typography;
     let row_height = typography.page_row(ui.ctx());
     let cell = egui::vec2(typography.cell_width.max(1.0), row_height);
-    let origin = ui.cursor().min;
+    let mut origin = ui.cursor().min;
+    // Cells that a host has given in whole pixels start on one, as the host's
+    // own would: egui may have the place a little beside it.
+    if typography.page_row_height.is_some() {
+        let scale = ui.ctx().pixels_per_point().max(0.01);
+        origin = ((origin.to_vec2() * scale).round() / scale).to_pos2();
+    }
     let pane = egui::vec2(ui.available_width(), rows as f32 * row_height);
     let pane = egui::Rect::from_min_size(origin, pane).intersect(ui.clip_rect());
     for (rect, color) in fills {
@@ -501,6 +507,7 @@ fn paint_grid(
     // Larger rows take more of the pane, so it holds fewer of them:
     // the row that crosses its end is cut off there.
     let mut remaining = rows as f32 * row_height;
+    let mut top = origin.y;
     for (y, row) in cells.chunks(columns).take(rows).enumerate() {
         let size = row_size(row);
         let scale = size.scale;
@@ -517,10 +524,12 @@ fn paint_grid(
             break;
         }
         remaining -= shown;
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), shown),
-            egui::Sense::hover(),
-        );
+        let size = egui::vec2(ui.available_width(), shown);
+        ui.allocate_exact_size(size, egui::Sense::hover());
+        // Not where egui has it, which rounds the height of every row: after
+        // some of them they would not be where `row_spans` says.
+        let rect = egui::Rect::from_min_size(egui::pos2(origin.x, top), size);
+        top += shown;
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         // A larger row's cells past the pane's edge are never seen.
         let in_view = if scale == 1.0 {
@@ -800,6 +809,53 @@ mod tests {
                 span(3.0 * line, line, line)
             ]
         );
+    }
+    /// A row whose height is on no 32nd of a point, which is what egui rounds
+    /// to: 29 pixels of a screen with one and a half to a point.
+    #[test]
+    fn rows_stay_where_they_are_said_to_be_down_a_tall_page() {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(1.5);
+        let mut appearance = Appearance::default();
+        appearance.typography.page_row_height = Some(29.0 / 1.5);
+        let cell = PreviewCell {
+            text: "x".into(),
+            ..Default::default()
+        };
+        let grid = Preview::Grid {
+            columns: 1,
+            cells: vec![cell; 60],
+            figures: Vec::new(),
+            total_rows: 60,
+            lines: None,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 2000.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        // The scale is that of the frame after it was set.
+        ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
+        let mut origin = egui::Pos2::ZERO;
+        let mut frame = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            // On a 32nd of a point, and beside a pixel.
+            ui.add_space(4.65625);
+            origin = egui::pos2(ui.cursor().left(), 7.0 / 1.5);
+            paint(ui, &grid, &appearance, 60);
+        });
+        frame.textures_delta.clear();
+        let tops: Vec<f32> = frame
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+            .map(|shape| shape.clip_rect.top() - origin.y)
+            .collect();
+        let spans = row_spans(&ctx, &appearance.typography, [RowSize::TEXT; 60]);
+        assert_eq!(tops.len(), 60);
+        for (top, span) in tops.iter().zip(&spans) {
+            assert!((top - span.top).abs() < 0.01, "{top} is not {}", span.top);
+        }
     }
     #[test]
     fn image_texture_is_uploaded_once_and_grid_rows_are_limited() {
