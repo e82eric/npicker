@@ -1106,11 +1106,14 @@ impl CopyDocument for DocumentLayout {
         // Going past a figure in one step would turn a page by as much as
         // the figure is tall.
         if let Some(read) = &mut read
-            && !self.figures_in(row as usize..row as usize + 1).is_empty()
+            && self.on_figure(row)
         {
             read.text.wraps_to_next = false;
         }
         Ok(read)
+    }
+    fn on_figure(&self, row: u64) -> bool {
+        !self.figures_in(row as usize..row as usize + 1).is_empty()
     }
     fn line_number(&self, row: u64) -> Option<u64> {
         if row >= self.rows.len() as u64 {
@@ -1255,6 +1258,9 @@ impl CopyDocument for SelectedDocument {
     fn step_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
         self.layout.step_row(row)
     }
+    fn on_figure(&self, row: u64) -> bool {
+        self.layout.on_figure(row)
+    }
     fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String> {
         self.layout.resolve_cell(cell, right)
     }
@@ -1345,6 +1351,12 @@ mod figure_tests {
         assert_eq!(numbers, [0, 1, 1, 1, 1, 1, 2]);
         let wraps = |row| wide.text_row(row).unwrap().unwrap().text.wraps_to_next;
         assert_eq!([1, 4, 5].map(wraps), [true, true, false]);
+        // A picker's preview is one with a range marked.
+        let marked = SelectedDocument { layout: wide.clone(), highlight: None };
+        for document in [&*wide as &dyn CopyDocument, &marked] {
+            let on: Vec<_> = (0..8).filter(|&row| document.on_figure(row)).collect();
+            assert_eq!(on, [1, 2, 3, 4, 5]);
+        }
         // Its text is found where it is, on the first of them.
         let found = wide.cell(Position { line: 1, byte: 7 }).unwrap();
         assert_eq!((found.x, found.y), (7, 1));

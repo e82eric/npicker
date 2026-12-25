@@ -138,34 +138,8 @@ impl GridPage {
         let text = self.cells.chunks(self.columns.max(1));
         text.flat_map(|row| row.iter().skip(self.leading).cloned()).collect()
     }
-    /// Runs of cells that have text on `figure`, such as labels: their row,
-    /// first and last column but one, and what is behind them. Columns are
-    /// those of the text.
-    fn text_on(&self, figure: &GridFigure) -> Vec<(usize, [usize; 2], Color32)> {
-        let mut found: Vec<(usize, [usize; 2], Color32)> = Vec::new();
-        for (y, row) in self.lines().filter(|(y, _)| figure.has_row(*y)) {
-            let row = row.get(self.leading..).unwrap_or_default();
-            let first = figure.column.max(0) as usize;
-            let end = (figure.column + figure.columns as isize).clamp(0, row.len() as isize);
-            for (x, cell) in row.iter().enumerate().take(end as usize).skip(first) {
-                let beside = found.last_mut().filter(|(of, [_, end], _)| (*of, *end) == (y, x));
-                let behind = if cell.inverse { cell.foreground } else { cell.background };
-                let behind = self.background.blend(behind);
-                match (cell.text.as_str(), beside) {
-                    // The rest of a wide character goes with it.
-                    ("", Some((_, [_, end], _))) => *end += 1,
-                    ("", None) => {}
-                    (text, _) if cell.invisible || text.trim().is_empty() => {}
-                    (_, Some((_, [_, end], color))) if *color == behind => *end += 1,
-                    _ => found.push((y, [x, x + 1], behind)),
-                }
-            }
-        }
-        found
-    }
     /// Say `text` in `rows` rows and `columns` columns from the place `from` of
-    /// the text, for a figure that has no picture, in cells that show nothing:
-    /// what is marked in the others, such as a label, stays.
+    /// the text, for a figure that has no picture, in cells that show nothing.
     fn say(&mut self, from: [isize; 2], [columns, rows]: [usize; 2], text: &str, color: Color32) {
         let (mut x, mut y) = (0, 0);
         for (i, line) in text.lines().enumerate() {
@@ -242,7 +216,6 @@ impl GridPage {
             (figure, target.size(), [x, y], [x + pixel(target.width()), y + pixel(target.height())])
         });
         let places: Vec<_> = places.collect();
-        let mut drawn = Vec::new();
         for (figure, size, from, to) in &places {
             let why = match figure.figure.look(ctx, *size) {
                 Look::Ready(picture) => match picture.refused() {
@@ -256,10 +229,7 @@ impl GridPage {
                 Look::Waiting => None,
                 Look::Failed(why) => Some(why),
             };
-            let Some(why) = why else {
-                drawn.push(*figure);
-                continue;
-            };
+            let Some(why) = why else { continue };
             let text = match figure.figure.description() {
                 "" => why,
                 description if figure.rows == 1 => format!("{description}: {why}"),
@@ -290,10 +260,6 @@ impl GridPage {
             add([left, inner[1]], [right, bottom], color.clone());
             add([left, inner[0]], [left + wide, inner[1]], color.clone());
             add([right - wide, inner[0]], [right, inner[1]], color);
-        }
-        for (y, [first, end], color) in drawn.iter().flat_map(|figure| self.text_on(figure)) {
-            let [top, first, end] = [y as i32 * height, left + first as i32 * width, left + end as i32 * width];
-            add([first, top], [end, top + height], Paint::Color(color));
         }
         // A page that was moved sideways has figures that begin left of it.
         if left > 0 && places.iter().any(|(_, _, from, _)| from[0] < left) {
@@ -448,8 +414,9 @@ mod tests {
         }
     }
     /// Eight cells by three rows: a heading, and a figure from the third
-    /// column of the second row to the end, over which is `label`.
-    fn page(label: &str) -> Preview {
+    /// column of the second row to the end, under which is `text`, a cell from
+    /// each bar to the next.
+    fn page(text: &str) -> Preview {
         let mut cells = vec![
             PreviewCell {
                 text: " ".into(),
@@ -464,8 +431,8 @@ mod tests {
                 space: 0.0,
             };
         }
-        for (cell, text) in cells[8 + 3..].iter_mut().zip(label.split('|')) {
-            cell.text = text.into();
+        for (cell, text) in cells[8 + 3..].iter_mut().zip(text.split('|')) {
+            (cell.text, cell.invisible) = (text.into(), true);
         }
         let figure = GridFigure {
             figure: Figure::new(vec2(60.0, 40.0), "", "", Blank),
@@ -623,8 +590,6 @@ mod tests {
                 ("outline", [20, 58, 60, 2]),
                 ("outline", [20, 22, 2, 36]),
                 ("outline", [78, 22, 2, 36]),
-                // The label, which is read on the figure.
-                ("blank", [30, 20, 20, 20]),
             ]
         );
     }
@@ -661,45 +626,10 @@ mod tests {
                 [
                     ("line", [0, 20 - line, 80, line]),
                     ("tint", [20, 20, 60, 40]),
-                    ("blank", [30, 20, 10, 20]),
                 ],
                 "{scale}"
             );
         }
-    }
-
-    #[test]
-    fn only_cells_that_show_have_a_background_on_a_figure() {
-        let labels = |page: &Preview| {
-            let labels = marks(&asked(None, page, 1.0));
-            let cells = labels.into_iter().filter(|(what, _)| matches!(*what, "blank" | "other"));
-            cells.map(|(_, at)| (at[0] / 10, at[2] / 10)).collect::<Vec<_>>()
-        };
-        let again = |label: &str| labels(&page(label));
-        assert_eq!(again(" "), []);
-        assert_eq!(again("a| |b"), [(3, 1), (5, 1)]);
-        // A wide character is all of its cells, and the page's edge ends it.
-        assert_eq!(again("猫||b"), [(3, 3)]);
-        assert_eq!(again(" | | | |z"), [(7, 1)]);
-        // Half of one, with its start outside the page, has nothing to show.
-        assert_eq!(again("|b"), [(4, 1)]);
-        // A figure's own text is under it, to be searched, and is not seen.
-        let mut hidden = page("a|b");
-        let Preview::Grid { cells, .. } = &mut hidden else {
-            unreachable!()
-        };
-        cells[11].invisible = true;
-        assert_eq!(labels(&hidden), [(4, 1)]);
-        // Each is of what is behind it.
-        let mut marked = page("a|b|c");
-        let Preview::Grid { cells, .. } = &mut marked else {
-            unreachable!()
-        };
-        cells[12].background = Color32::GREEN;
-        (cells[13].inverse, cells[13].foreground) = (true, Color32::BLUE);
-        let page = asked(None, &marked, 1.0);
-        let colors: Vec<_> = page.marks.iter().rev().take(3).rev().map(|mark| mark.paint.clone()).collect();
-        assert_eq!(colors, [page.background, Color32::GREEN, Color32::BLUE].map(Paint::Color));
     }
 
     #[test]
@@ -728,10 +658,6 @@ mod tests {
         figure(&mut page).rows = 1;
         (figure(&mut page).row, figure(&mut page).columns) = (2, 30);
         assert_eq!(rows(&asked(Some(gutter(4)), &page, 1.0)), ["H", "", "e two: n"]);
-        // What marks its cells is left.
-        let mut labeled = self::page("X");
-        figure(&mut labeled).figure = broken("abcd");
-        assert_eq!(rows(&asked(None, &labeled, 1.0))[1], "  aXcd");
     }
 
     #[test]
@@ -848,7 +774,6 @@ mod tests {
         let Preview::Grid { cells, .. } = &mut page else {
             unreachable!()
         };
-        cells[11..14].iter_mut().for_each(|cell| cell.invisible = true);
         // Hidden text that is no figure's stays so.
         (cells[1].text, cells[1].invisible) = ("x".into(), true);
         let leaves = Fake { leaves: true, ..Default::default() };
@@ -936,7 +861,7 @@ mod tests {
         // Without numbers there is nothing to keep free.
         figure(&mut page).figure = Figure::new(vec2(60.0, 40.0), "", "", Blank);
         let marks = self::marks(&asked(None, &page, 1.0));
-        assert_eq!(marks.last().unwrap().1, [30, 20, 10, 20]);
+        assert!(!marks.iter().any(|(what, _)| *what == "blank"));
     }
 
     #[test]

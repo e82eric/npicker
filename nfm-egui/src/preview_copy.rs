@@ -606,6 +606,120 @@ mod yank_paint_tests {
         assert_eq!(labels(&copy), rows(&[(4, "a"), (6, "s")]));
     }
 
+    /// "one two", a figure of five rows with a bar before it, and six rows of
+    /// a word, in a viewport `rows` rows tall from `top`.
+    fn with_figure(top: usize, rows: usize) -> PreviewCopyMode {
+        struct Blank;
+        impl crate::figure::Drawing for Blank {
+            fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
+                Ok(vec![200; size[0] * size[1] * 4])
+            }
+        }
+        let columns = |text: &str| (0..text.len() as u32).collect::<Vec<_>>();
+        let mut builder = crate::styled_document::DocumentBuilder::default();
+        builder.push_row("one two", &columns("one two"), false, &[]).unwrap();
+        let format = crate::styled_document::LineFormat {
+            word_wrap: true,
+            hang: vec![("| ".into(), Default::default())],
+            ..Default::default()
+        };
+        // Its description wraps, and so has words in two of its rows.
+        let text = "| a map of the words";
+        let figure = crate::figure::Figure::new(egui::vec2(100.0, 90.0), &text[2..], "<svg/>\n", Blank);
+        builder.push_figure(text, &columns(text), &[], &format, figure).unwrap();
+        for row in 6..12 {
+            let text = format!("word{row}");
+            builder.push_row(&text, &columns(&text), false, &[]).unwrap();
+        }
+        let layout = builder
+            .finish()
+            .layout_for(14, egui::vec2(10.0, 20.0), &crate::Cancellation::test())
+            .unwrap();
+        assert_eq!(layout.total_rows(), 12);
+        let mut copy = PreviewCopyMode::host(layout, top, rows).unwrap();
+        copy.set_scroll_padding(0);
+        copy
+    }
+    /// Where the labels start, from the top.
+    fn labeled(copy: &PreviewCopyMode) -> Vec<(u64, u32)> {
+        let hints = &copy.quick_select.as_ref().unwrap().hints;
+        hints.iter().rev().map(|hint| (hint.range.start.y, hint.range.start.x)).collect()
+    }
+
+    #[test]
+    fn quick_select_has_no_labels_on_a_figure() {
+        let ctx = Context::default();
+        let mut copy = with_figure(0, 7);
+        assert!(copy.open_quick_select(true, 7));
+        assert_eq!(labeled(&copy), [(0, 0), (0, 4), (6, 0)]);
+        copy.cancel_quick_select();
+
+        // After a page, which starts in the figure, and back.
+        let mut copy = with_figure(0, 4);
+        assert!(copy.open_quick_select(true, 4));
+        assert_eq!(labeled(&copy), [(0, 0), (0, 4)]);
+        copy.input(&ctx, &[key(Key::PageDown)], 4);
+        assert_eq!((copy.top, labeled(&copy)), (4, vec![(6, 0), (7, 0)]));
+        copy.input(&ctx, &[key(Key::PageUp)], 4);
+        assert_eq!((copy.top, labeled(&copy)), (0, vec![(0, 0), (0, 4)]));
+
+        // In a pane that became taller.
+        let appearance = Appearance::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| copy.paint(ui, &appearance, 8))
+            .textures_delta
+            .clear();
+        assert_eq!(labeled(&copy), [(0, 0), (0, 4), (6, 0), (7, 0)]);
+    }
+
+    #[test]
+    fn quick_select_over_a_figure_alone_has_no_matches() {
+        let ctx = Context::default();
+        let mut copy = with_figure(1, 4);
+        paint(&ctx, &mut copy, &[key(Key::J)]);
+        let before = (copy.mode.cursor, copy.top, copy.left);
+        assert_eq!(before.0.y, 2);
+        assert!(copy.open_quick_select(true, 4));
+        assert!(labeled(&copy).is_empty());
+        let output = paint(&ctx, &mut copy, &[]);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains("NO MATCHES"))));
+        // No key is a label's, and there are some a page further.
+        paint(&ctx, &mut copy, &[Event::Text("a".into())]);
+        assert!(copy.quick_select_active());
+        paint(&ctx, &mut copy, &[key(Key::PageDown)]);
+        assert_eq!(labeled(&copy), [(6, 0), (7, 0), (8, 0)]);
+        paint(&ctx, &mut copy, &[key(Key::Escape)]);
+        assert!(!copy.quick_select_active());
+        assert_eq!((copy.mode.cursor, copy.top, copy.left), before);
+    }
+
+    #[test]
+    fn a_line_yank_by_label_takes_the_figure_it_goes_over() {
+        let ctx = Context::default();
+        let mut copy = with_figure(0, 4);
+        paint(&ctx, &mut copy, &[]);
+        let yank = Event::Key {
+            key: Key::Y,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        paint(&ctx, &mut copy, &[yank]);
+        // The row it starts from has none, nor have the figure's.
+        assert!(labeled(&copy).is_empty());
+        paint(&ctx, &mut copy, &[key(Key::PageDown)]);
+        assert_eq!(labeled(&copy), [(6, 0), (7, 0)]);
+        let hints = &copy.quick_select.as_ref().unwrap().hints;
+        let label = hints.last().unwrap().label.clone();
+        let output = paint(&ctx, &mut copy, &[Event::Text(label)]);
+        let copied = output.platform_output.commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(copied, Some("one two\n<svg/>\nword6\n"));
+    }
+
     #[test]
     fn search_prompt_toggles_regex_navigates_and_reports_invalid_patterns() {
         fn ctrl(key: Key) -> Event {
@@ -1432,10 +1546,12 @@ impl PreviewCopyMode {
         self.show_quick_select(quick)
     }
 
-    /// Whether `cell` is in the columns shown: only those take quick select
-    /// labels.
+    /// Whether `cell` is in the columns shown and in no row of a figure, whose
+    /// text is not seen: only those take quick select labels.
     fn shown(&self, cell: CellPosition) -> bool {
-        cell.x >= self.left && cell.x < self.left.saturating_add(self.viewport_columns)
+        cell.x >= self.left
+            && cell.x < self.left.saturating_add(self.viewport_columns)
+            && !self.document.handle.on_figure(cell.y)
     }
 
     /// Show `quick`; with none built, quick select ends. Whether it shows.

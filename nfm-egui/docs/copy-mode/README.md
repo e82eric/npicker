@@ -90,7 +90,8 @@ one. What differs:
 - It is one logical line: `yy`, `V` and the line numbers take it as one.
 - Copying any part of it copies its source, once, whole. A rectangular
   selection copies only what text there is.
-- Its description is its text, which is not seen, so a search finds it.
+- Its description is its text, which is not seen, so a search finds it. Quick
+  Select has no labels on its rows (`CopyDocument::on_figure`).
 
 ### Rows that hang under their line
 

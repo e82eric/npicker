@@ -25,6 +25,11 @@ pub trait CopyDocument: Send + Sync + 'static {
     fn step_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
         self.text_row(row)
     }
+    /// Whether `row` is a figure's. Its text is the figure's description, which
+    /// is not seen, so quick select has no labels there.
+    fn on_figure(&self, _row: u64) -> bool {
+        false
+    }
     fn resolve_cell(&self, cell: CellPosition, snap_right: bool) -> Result<CellPosition, String>;
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String>;
     /// Return physical cells at precisely first_row (no centering/reflow).
