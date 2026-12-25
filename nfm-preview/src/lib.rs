@@ -467,9 +467,9 @@ mod tests {
             else {
                 panic!("expected image for {}", path.display())
             };
-            assert_eq!(preview.image.size, [64, 32]);
-            let pixel = preview.image.pixels[0];
-            assert!(pixel.r() > 200 && pixel.g() < 30 && pixel.b() < 30);
+            assert_eq!(preview.picture().size(), [64, 32]);
+            let pixel = &preview.picture().rgba()[..4];
+            assert!(pixel[0] > 200 && pixel[1] < 30 && pixel[2] < 30, "{pixel:?}");
         }
         fs::remove_dir_all(root).unwrap();
     }

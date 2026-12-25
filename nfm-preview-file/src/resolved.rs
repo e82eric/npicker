@@ -148,12 +148,8 @@ fn decode_image(bytes: &[u8]) -> Result<Preview, String> {
         return Err("Decoded preview image exceeds 128 MiB".into());
     }
     let rgba = decoded.into_rgba8();
-    Ok(Preview::Image(Arc::new(PreviewImage::new(
-        nfm_egui::egui::ColorImage::from_rgba_unmultiplied(
-            [rgba.width() as usize, rgba.height() as usize],
-            rgba.as_raw(),
-        ),
-    ))))
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(Preview::Image(Arc::new(PreviewImage::new(size, rgba.into_raw()))))
 }
 fn make_provider<T: Clone + Send + 'static>(
     plan: Option<PreviewPlan>,
@@ -309,7 +305,7 @@ mod tests {
     use super::*;
     #[test]
     fn image_output_decodes_pixels_and_rejects_invalid_data() {
-        let pixels = image::RgbaImage::from_pixel(2, 1, image::Rgba([20, 30, 40, 255]));
+        let pixels = image::RgbaImage::from_pixel(2, 1, image::Rgba([200, 30, 40, 100]));
         let mut encoded = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(pixels)
             .write_to(&mut encoded, image::ImageFormat::Png)
@@ -317,11 +313,8 @@ mod tests {
         let Preview::Image(preview) = decode_image(encoded.get_ref()).unwrap() else {
             panic!("Image expected")
         };
-        assert_eq!(preview.image.size, [2, 1]);
-        assert_eq!(
-            preview.image.pixels[0],
-            nfm_egui::egui::Color32::from_rgb(20, 30, 40)
-        );
+        assert_eq!(preview.picture().size(), [2, 1]);
+        assert_eq!(preview.picture().rgba()[..4], [200, 30, 40, 100]);
         assert!(decode_image(b"not an image").is_err());
     }
 }

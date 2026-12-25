@@ -91,22 +91,43 @@ impl GridLines {
     }
 }
 
+/// A picture that is a preview by itself.
 pub struct PreviewImage {
-    pub image: egui::ColorImage,
+    picture: Arc<crate::figure::Picture>,
+    /// The same for egui, once it was drawn without a host.
     texture: std::sync::OnceLock<egui::TextureHandle>,
 }
 impl PreviewImage {
-    pub fn new(image: egui::ColorImage) -> Self {
+    /// `rgba` is red, green, blue and alpha of each of the pixels, `size` across
+    /// and down, the colors not multiplied by the alpha.
+    pub fn new(size: [usize; 2], rgba: Vec<u8>) -> Self {
         Self {
-            image,
+            picture: crate::figure::Picture::new(size, rgba),
             texture: std::sync::OnceLock::new(),
         }
+    }
+    pub fn picture(&self) -> &Arc<crate::figure::Picture> {
+        &self.picture
+    }
+    /// Its size where there are `room` points for it: a point for each pixel,
+    /// or less.
+    pub(crate) fn size_within(&self, room: egui::Vec2) -> egui::Vec2 {
+        let [width, height] = self.picture.size();
+        let size = egui::vec2(width as f32, height as f32);
+        size * (room.x / size.x).min(room.y / size.y).min(1.0)
+    }
+    fn texture(&self, ctx: &egui::Context) -> egui::TextureId {
+        let texture = self.texture.get_or_init(|| {
+            let image = egui::ColorImage::from_rgba_unmultiplied(self.picture.size(), self.picture.rgba());
+            ctx.load_texture("nfm-preview", image, egui::TextureOptions::LINEAR)
+        });
+        texture.id()
     }
 }
 impl std::fmt::Debug for PreviewImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreviewImage")
-            .field("size", &self.image.size)
+            .field("size", &self.picture.size())
             .finish()
     }
 }
@@ -449,25 +470,27 @@ pub(crate) fn paint_page(
         }
         return;
     }
+    if let (Some(painter), Preview::Image(image)) = (painter, &*preview) {
+        let page = GridPage {
+            rows,
+            cell: egui::vec2(typography.cell_width.max(1.0), row_height),
+            background: appearance.palette.background,
+            foreground: appearance.palette.text,
+            ..Default::default()
+        };
+        if page_painter::paint_picture(ui, painter, page, image, appearance.palette.muted) {
+            return;
+        }
+    }
     match &*preview {
         Preview::Empty | Preview::Text(_) => {}
         Preview::Image(image) => {
-            let texture = image.texture.get_or_init(|| {
-                ui.ctx().load_texture(
-                    "nfm-preview",
-                    image.image.clone(),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
             let available = egui::vec2(ui.available_width(), rows as f32 * row_height);
-            let original = egui::vec2(image.image.size[0] as f32, image.image.size[1] as f32);
-            let scale = (available.x / original.x)
-                .min(available.y / original.y)
-                .min(1.0);
+            let texture = image.texture(ui.ctx());
             let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-            let target = egui::Rect::from_center_size(rect.center(), original * scale);
+            let target = egui::Rect::from_center_size(rect.center(), image.size_within(available));
             ui.painter().image(
-                texture.id(),
+                texture,
                 target,
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
@@ -932,10 +955,7 @@ mod tests {
     #[test]
     fn image_texture_is_uploaded_once_and_grid_rows_are_limited() {
         let ctx = Context::default();
-        let image = Arc::new(PreviewImage::new(egui::ColorImage::new(
-            [64, 32],
-            vec![Color32::RED; 64 * 32],
-        )));
+        let image = Arc::new(PreviewImage::new([64, 32], [255, 0, 0, 255].repeat(64 * 32)));
         let preview = Preview::Image(image.clone());
         let row = |text: &str| -> Vec<PreviewCell> {
             text.chars()

@@ -225,17 +225,18 @@ provided bounds. Extremely small bounds still require enough room for an input.
 ## Pages drawn by the host
 
 A host that draws cells and images of its own, as a terminal does, can draw
-previews of text and output pages with them: implement `PagePainter` and give one
+previews and output pages with them: implement `PagePainter` and give one
 to `Picker::set_page_painter` or `Output::set_page_painter`. Each picker and page
 needs its own. `paint` gets a `GridPage` and returns the shape that draws it, such
 as a paint callback. npicker draws nothing beside it. A page is its cells, with
 everything marked in them, and its `marks`: figures, the lines under headings and
 all else that is not of cells, as rectangles in pixels of a color or a `Picture`,
-in the order they are drawn, between what is behind the cells and their text.
+in the order they are drawn, between what is behind the cells and their text. A
+picture's preview is a page with no cells and one mark.
 
 A picture has a number of its own and never changes, so keep what was made of it
 by that. Call `Picture::refuse` for one that cannot be shown: the next page has
-the figure's description in its rows in place of it.
+the figure's description in its rows in place of it, or why you refused it.
 
 `paint` is asked every pass, so keep the shape of a page that is as it was. A
 host that draws on another thread returns the shape of the last page it finished,
@@ -398,9 +399,10 @@ only in the separate demo package and do not enter shared-control builds.
 For an OpenGL screenshot after the stream settles, pass `--screenshot target/picker.png`.
 The demo captures its framebuffer and closes automatically.
 
-`Preview::Image` takes an `Arc<preview::PreviewImage>` containing a decoded egui
-ColorImage; the control fits it to the preview area and uploads its texture once.
-The image document should be used with the egui context that paints it.
+`Preview::Image` takes an `Arc<preview::PreviewImage>` made of the pixels of a
+decoded picture, red, green, blue and alpha, not multiplied by the alpha. The
+control fits it to the preview area. A host's painter draws it, if there is one;
+otherwise its texture is uploaded once, for the egui context that paints it.
 
 [`nfm-preview`](../nfm-preview/README.md) provides
 `nfm_preview::file_preview_provider()`, the ffmpeg/ffprobe and highlighted-text

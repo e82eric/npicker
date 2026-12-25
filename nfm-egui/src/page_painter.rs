@@ -6,7 +6,7 @@
 //! is given it, and all else that shows is in its [`Mark`]s: nothing is drawn
 //! here beside it or over it.
 use crate::figure::{GridFigure, Look, Picture};
-use crate::preview::{Gutter, PreviewCell};
+use crate::preview::{Gutter, PreviewCell, PreviewImage};
 use egui::{Color32, Rect, Vec2, vec2};
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,7 +24,8 @@ pub trait PagePainter {
 
 /// A page as it is drawn, with everything marked in it.
 ///
-/// Its first columns can have the numbers of its lines. The rest is the text.
+/// Its first columns can have the numbers of its lines. The rest is the text. A
+/// picture's preview has no cells, and the picture for a mark.
 ///
 /// From the bottom up: what is behind the cells, the marks, and what is in the
 /// cells. Rows are all of one height: a host does not draw larger ones larger,
@@ -162,10 +163,17 @@ impl GridPage {
         }
         found
     }
-    /// Say `text` in the rows of `figure`, which has no picture, in cells that
-    /// show nothing: what is marked in the others, such as a label, stays.
-    /// Gives the cells it took the place of, and where they are.
-    fn say(&mut self, figure: &GridFigure, text: &str, color: Color32) -> Vec<(usize, PreviewCell)> {
+    /// Say `text` in `rows` rows and `columns` columns from the place `from` of
+    /// the text, for a figure that has no picture, in cells that show nothing:
+    /// what is marked in the others, such as a label, stays. Gives the cells it
+    /// took the place of, and where they are.
+    fn say(
+        &mut self,
+        from: [isize; 2],
+        [columns, rows]: [usize; 2],
+        text: &str,
+        color: Color32,
+    ) -> Vec<(usize, PreviewCell)> {
         let mut replaced = Vec::new();
         let (mut x, mut y) = (0, 0);
         for (i, line) in text.lines().enumerate() {
@@ -173,20 +181,20 @@ impl GridPage {
                 (x, y) = (0, y + 1);
             }
             for word in line.split_inclusive(' ') {
-                if x > 0 && x + word.trim_end().width() > figure.columns {
+                if x > 0 && x + word.trim_end().width() > columns {
                     (x, y) = (0, y + 1);
                 }
                 for grapheme in word.graphemes(true) {
                     let width = grapheme.width().max(1);
-                    if x > 0 && x + width > figure.columns {
+                    if x > 0 && x + width > columns {
                         (x, y) = (0, y + 1);
                     }
-                    if y >= figure.rows {
+                    if y >= rows {
                         return replaced;
                     }
                     let place = |x: usize| {
-                        let column = usize::try_from(figure.column + x as isize).ok()? + self.leading;
-                        let row = usize::try_from(figure.row + y as isize).ok()?;
+                        let column = usize::try_from(from[0] + x as isize).ok()? + self.leading;
+                        let row = usize::try_from(from[1] + y as isize).ok()?;
                         let at = row * self.columns + column;
                         let free = |cell: &PreviewCell| cell.invisible || cell.text.trim().is_empty();
                         let within = column < self.columns && self.cells.get(at).is_some_and(free);
@@ -270,7 +278,8 @@ impl GridPage {
                 description if figure.rows == 1 => format!("{description}: {why}"),
                 description => format!("{description}\n{why}"),
             };
-            replaced.extend(self.say(figure, &text, muted));
+            let (from, room) = ([figure.column, figure.row], [figure.columns, figure.rows]);
+            replaced.extend(self.say(from, room, &text, muted));
         }
         // The line under a heading is along the bottom of its text.
         let line = pixel(1.0).max(1);
@@ -320,33 +329,92 @@ pub(crate) fn paint(
     fills: &[(Rect, Color32)],
     muted: Color32,
 ) -> Result<(), Vec<PreviewCell>> {
-    let scale = ui.ctx().pixels_per_point();
-    let origin = (ui.cursor().min.to_vec2() * scale).round() / scale;
-    let width = ui.available_width();
-    // Line numbers are to the left of the room there is for the text.
-    let left = origin - vec2(page.leading as f32 * page.cell.x, 0.0);
-    let pixels = |points: f32| (points * scale).round() as u32;
-    let across = page.columns as u32 * pixels(page.cell.x);
-    page.size = [
-        across.max(pixels(origin.x + width - left.x)),
-        page.rows as u32 * pixels(page.cell.y),
-    ];
+    let place = Place::of(ui, &mut page);
     let replaced = page.mark(ui.ctx(), figures, fills, muted);
     let page = Arc::new(page);
-    let rect = Rect::from_min_size(left.to_pos2(), vec2(page.size[0] as f32, page.size[1] as f32) / scale);
-    let Some(shape) = painter.paint(ui.ctx(), rect, page.clone()) else {
-        let mut page = GridPage::clone(&page);
-        for (at, cell) in replaced {
-            page.cells[at] = cell;
-        }
-        return Err(page.text());
-    };
-    for _ in page.lines() {
-        ui.allocate_exact_size(vec2(width, page.cell.y), egui::Sense::hover());
+    if place.paint(ui, painter, &page) {
+        return Ok(());
     }
-    let pane = Rect::from_min_max(left.to_pos2(), egui::pos2(origin.x + width, rect.bottom()));
-    ui.painter().with_clip_rect(pane.intersect(ui.clip_rect())).add(shape);
-    Ok(())
+    let mut page = GridPage::clone(&page);
+    for (at, cell) in replaced {
+        page.cells[at] = cell;
+    }
+    Err(page.text())
+}
+
+/// Have `painter` draw `image` where `ui` is, in the middle of `page`, which has
+/// nothing else, and as large as it is without a host. False if the host leaves
+/// it: nothing is drawn, and no room taken.
+pub(crate) fn paint_picture(
+    ui: &mut egui::Ui,
+    painter: &dyn PagePainter,
+    mut page: GridPage,
+    image: &PreviewImage,
+    muted: Color32,
+) -> bool {
+    let scale = ui.ctx().pixels_per_point();
+    // As many columns as a text has there, for the host to keep what it has.
+    let [across, cell] = [ui.available_width(), page.cell.x].map(|side| (side * scale).round());
+    page.columns = ((across / cell) as usize).max(1);
+    let place = Place::of(ui, &mut page);
+    if let Some(why) = image.picture().refused() {
+        page.cells = vec![PreviewCell { background: page.background, ..Default::default() }; page.columns * page.rows];
+        let room = [page.columns, page.rows];
+        page.say([0, 0], room, why, muted);
+    } else {
+        let room = page.size.map(|side| side as f32);
+        let size = image.size_within(Vec2::from(room) / scale) * scale;
+        let [from, to] = [-0.5, 0.5].map(|side| {
+            [room[0] / 2.0 + size.x * side, room[1] / 2.0 + size.y * side].map(|at| at.round() as i32)
+        });
+        let size = [0, 1].map(|i| (to[i] - from[i]).max(1) as u32);
+        page.marks = vec![Mark { at: from, size, paint: Paint::Picture(image.picture().clone()) }];
+    }
+    place.paint(ui, painter, &Arc::new(page))
+}
+
+/// Where a page is drawn.
+struct Place {
+    left_top: egui::Pos2,
+    /// The room there is for the text, which is right of the line numbers.
+    text: f32,
+    right: f32,
+}
+impl Place {
+    /// Where `ui` is, on whole pixels. Says how large that is in `page`.
+    fn of(ui: &egui::Ui, page: &mut GridPage) -> Self {
+        let scale = ui.ctx().pixels_per_point();
+        let origin = (ui.cursor().min.to_vec2() * scale).round() / scale;
+        let text = ui.available_width();
+        // Line numbers are to the left of the room there is for the text.
+        let left = origin - vec2(page.leading as f32 * page.cell.x, 0.0);
+        let pixels = |points: f32| (points * scale).round() as u32;
+        let across = page.columns as u32 * pixels(page.cell.x);
+        page.size = [
+            across.max(pixels(origin.x + text - left.x)),
+            page.rows as u32 * pixels(page.cell.y),
+        ];
+        Self { left_top: left.to_pos2(), text, right: origin.x + text }
+    }
+    /// Have `painter` draw `page` there, and take the room it takes without a
+    /// host. False if the host leaves it.
+    fn paint(&self, ui: &mut egui::Ui, painter: &dyn PagePainter, page: &Arc<GridPage>) -> bool {
+        let scale = ui.ctx().pixels_per_point();
+        let rect = Rect::from_min_size(self.left_top, vec2(page.size[0] as f32, page.size[1] as f32) / scale);
+        let Some(shape) = painter.paint(ui.ctx(), rect, page.clone()) else {
+            return false;
+        };
+        let rows = match page.cells.is_empty() {
+            true => page.rows,
+            false => page.lines().count(),
+        };
+        for _ in 0..rows {
+            ui.allocate_exact_size(vec2(self.text, page.cell.y), egui::Sense::hover());
+        }
+        let pane = Rect::from_min_max(self.left_top, egui::pos2(self.right, rect.bottom()));
+        ui.painter().with_clip_rect(pane.intersect(ui.clip_rect())).add(shape);
+        true
+    }
 }
 
 #[cfg(test)]
@@ -709,6 +777,61 @@ mod tests {
         assert_eq!(rows(&without), ["H", "  too", "  much"]);
         // At another size it is another picture.
         assert!(marks(&asked(None, &page, 2.0)).iter().any(|(what, _)| *what == "picture"));
+    }
+
+    /// A picture's preview is a page that has only that, as large and in the
+    /// place that it has without a host.
+    #[test]
+    fn a_picture_preview_is_a_page_with_one_mark() {
+        let image = |size: [usize; 2]| Arc::new(PreviewImage::new(size, vec![200; size[0] * size[1] * 4]));
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            // Smaller than the 100 by 60 points there are, wider, and taller.
+            for (size, points) in [([30, 20], [30.0, 20.0]), ([400, 40], [100.0, 10.0]), ([90, 240], [22.5, 60.0])] {
+                let image = image(size);
+                let page = Preview::Image(image.clone());
+                let host = Fake::default();
+                let (_, next) = draw(&page, pos2(50.0, 0.0), scale, Some(&host));
+                assert_eq!(draw(&page, pos2(50.0, 0.0), scale, None).1, next, "it takes the same room");
+                let (rect, page) = host.asked.borrow().last().unwrap().clone();
+                assert_eq!((page.cells.len(), page.leading, page.rows), (0, 0, 3));
+                let cell = (10.0 * scale).round() as u32;
+                assert_eq!(page.columns as u32, page.size[0] / cell);
+                assert_eq!(page.size, [100.0, 60.0].map(|side: f32| (side * scale).round() as u32));
+                assert!((rect.size() - vec2(100.0, 60.0)).length() < 0.01);
+                let [Mark { at, size, paint: Paint::Picture(picture) }] = &page.marks[..] else {
+                    panic!("{:?}", page.marks)
+                };
+                assert_eq!(picture, image.picture());
+                for i in 0..2 {
+                    assert!((size[i] as f32 - points[i] * scale).abs() <= 1.0, "{size:?} {points:?} at {scale}");
+                    let beside = [at[i], page.size[i] as i32 - at[i] - size[i] as i32];
+                    assert!((beside[0] - beside[1]).abs() <= 1, "in the middle: {beside:?}");
+                    assert!(beside[0] >= 0 && beside[1] >= 0, "{beside:?}");
+                }
+            }
+        }
+        // One the host cannot show says why, and one it leaves is egui's.
+        let image = image([30, 20]);
+        let page = Preview::Image(image.clone());
+        let count = |painter: Option<&Fake>| {
+            let ctx = Context::default();
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                let painter = painter.map(|painter| painter as &dyn PagePainter);
+                preview::paint_page(ui, Cow::Borrowed(&page), Vec::new(), &appearance(), 3, None, painter);
+            });
+            let textures = frame.textures_delta.set.len();
+            frame.textures_delta.clear();
+            (frame.shapes.len(), textures)
+        };
+        assert_eq!(count(Some(&Fake::default())), count(Some(&Fake::default())));
+        let host = count(Some(&Fake::default()));
+        let leaves = Fake { leaves: true, ..Default::default() };
+        assert_eq!(count(Some(&leaves)).1, host.1 + 1, "egui is given it only then");
+        image.picture().refuse("too much");
+        let host = Fake::default();
+        draw(&page, pos2(50.0, 0.0), 1.0, Some(&host));
+        let (_, asked) = host.asked.borrow().last().unwrap().clone();
+        assert_eq!((rows(&asked)[0].as_str(), asked.marks.len()), ("too much", 0));
     }
 
     #[test]
