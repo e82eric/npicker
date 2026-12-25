@@ -5338,9 +5338,9 @@ mod query_parity_tests {
         #[derive(Default)]
         struct Host(std::cell::RefCell<Vec<Arc<crate::GridPage>>>);
         impl PagePainter for Host {
-            fn paint(&self, _: &Context, _: egui::Rect, page: Arc<crate::GridPage>) -> Option<crate::PaintedPage> {
-                self.0.borrow_mut().push(page.clone());
-                Some(crate::PaintedPage { shape: egui::Shape::Noop, page })
+            fn paint(&self, _: &Context, _: egui::Rect, page: Arc<crate::GridPage>) -> Option<egui::Shape> {
+                self.0.borrow_mut().push(page);
+                Some(egui::Shape::Noop)
             }
         }
         let (ctx, mut picker) = make();

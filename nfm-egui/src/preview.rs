@@ -429,22 +429,19 @@ pub(crate) fn paint_page(
         };
         let mut page = GridPage {
             columns,
-            leading: 0,
             rows,
             cells,
             cell: egui::vec2(typography.cell_width.max(1.0), row_height),
             background: appearance.palette.background,
             foreground: appearance.palette.text,
-            figures,
-            fills,
+            ..Default::default()
         };
         if let Some(gutter) = &gutter {
             page.number(gutter, &appearance.palette);
         }
-        let page = Arc::new(page);
-        if !page_painter::paint(ui, painter, &page, appearance) {
-            let cells = page.text();
-            paint_grid(ui, columns, &cells, &page.figures, &page.fills, appearance, rows);
+        let muted = appearance.palette.muted;
+        if let Err(cells) = page_painter::paint(ui, painter, page, &figures, &fills, muted) {
+            paint_grid(ui, columns, &cells, &figures, &fills, appearance, rows);
             if let Some(gutter) = &gutter {
                 let sizes: Vec<_> = cells.chunks(columns).take(rows).map(row_size).collect();
                 gutter.paint(ui, start, &sizes, appearance);
@@ -696,7 +693,7 @@ fn paint_grid(
 /// Paint what is under the text of `row`, which is `rect`: the line under a
 /// heading, along the bottom of its text and as wide as the page's cells at
 /// the text size, whatever the row's own size is.
-pub(crate) fn paint_foot(
+fn paint_foot(
     painter: &egui::Painter,
     rect: egui::Rect,
     text_height: f32,

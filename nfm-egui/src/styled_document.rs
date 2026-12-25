@@ -1300,8 +1300,8 @@ mod figure_tests {
 
     struct Blank;
     impl crate::figure::Drawing for Blank {
-        fn draw(&self, size: [usize; 2]) -> Result<egui::ColorImage, String> {
-            Ok(egui::ColorImage::filled(size, egui::Color32::RED))
+        fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
+            Ok([255, 0, 0, 255].repeat(size[0] * size[1]))
         }
     }
     /// "one", a figure 200 by 90 points with a bar before it, and "two", in

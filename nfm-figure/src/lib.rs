@@ -8,7 +8,7 @@
 //! color. One that uses none of these is drawn as it is written.
 //!
 //! What is drawn can be anyone's. It loads nothing: no file, no address.
-use nfm_egui::egui::{self, Color32, ColorImage};
+use nfm_egui::egui::{self, Color32};
 use nfm_egui::figure::{Drawing, Figure};
 use resvg::{tiny_skia, usvg};
 use std::collections::HashMap;
@@ -452,7 +452,7 @@ fn fonts() -> &'static (Arc<usvg::fontdb::Database>, String) {
 }
 
 impl Drawing for Svg {
-    fn draw(&self, [width, height]: [usize; 2]) -> Result<ColorImage, String> {
+    fn draw(&self, [width, height]: [usize; 2]) -> Result<Vec<u8>, String> {
         let (fontdb, family) = fonts();
         let options = usvg::Options {
             fontdb: fontdb.clone(),
@@ -477,10 +477,7 @@ impl Drawing for Svg {
             height as f32 / size.height(),
         );
         resvg::render(&tree, scale, &mut pixels.as_mut());
-        Ok(ColorImage::from_rgba_premultiplied(
-            [width, height],
-            pixels.data(),
-        ))
+        Ok(pixels.take_demultiplied())
     }
 }
 
@@ -500,7 +497,7 @@ impl Raster {
     }
 }
 impl Drawing for Raster {
-    fn draw(&self, [width, height]: [usize; 2]) -> Result<ColorImage, String> {
+    fn draw(&self, [width, height]: [usize; 2]) -> Result<Vec<u8>, String> {
         let picture = self.reader()?.decode().map_err(|error| error.to_string())?;
         let picture = if (picture.width(), picture.height()) == (width as u32, height as u32) {
             picture
@@ -511,10 +508,7 @@ impl Drawing for Raster {
                 image::imageops::FilterType::Triangle,
             )
         };
-        Ok(ColorImage::from_rgba_unmultiplied(
-            [width, height],
-            picture.to_rgba8().as_raw(),
-        ))
+        Ok(picture.into_rgba8().into_raw())
     }
 }
 
@@ -531,8 +525,9 @@ mod tests {
         }
     }
     fn at(source: &str, size: [usize; 2], point: [usize; 2]) -> Color32 {
-        let image = Svg::new(source, &colors()).unwrap().draw(size).unwrap();
-        image.pixels[point[1] * size[0] + point[0]]
+        let rgba = Svg::new(source, &colors()).unwrap().draw(size).unwrap();
+        let [r, g, b, a] = *rgba.as_chunks().0.get(point[1] * size[0] + point[0]).unwrap();
+        Color32::from_rgba_unmultiplied(r, g, b, a)
     }
 
     #[test]
@@ -641,6 +636,21 @@ mod tests {
         ));
     }
 
+    /// What is half seen has the colors it was drawn with.
+    #[test]
+    fn colors_are_not_multiplied_by_the_alpha() {
+        let half = r##"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#ff8040" fill-opacity="0.5"/></svg>"##;
+        let rgba = Svg::new(half, &colors()).unwrap().draw([4, 4]).unwrap();
+        for (is, wanted) in rgba[..4].iter().zip([255u8, 128, 64, 128]) {
+            assert!(is.abs_diff(wanted) <= 1, "{:?}", &rgba[..4]);
+        }
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 100, 50, 80]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(Raster(png).draw([4, 2]).unwrap()[..4], [200, 100, 50, 80]);
+    }
+
     #[test]
     fn a_picture_of_pixels_is_drawn_at_the_size_asked_for() {
         let mut png = Vec::new();
@@ -654,8 +664,8 @@ mod tests {
         );
         let drawn = Raster(png).draw([8, 4]).unwrap();
         assert_eq!(
-            (drawn.size, drawn.pixels[9]),
-            ([8, 4], Color32::from_rgb(9, 8, 7))
+            (drawn.len(), &drawn[9 * 4..][..4]),
+            (8 * 4 * 4, &[9, 8, 7, 255][..])
         );
         assert!(picture(b"no picture", "a.png", "", "", &colors()).is_err());
     }

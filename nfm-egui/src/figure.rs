@@ -5,15 +5,65 @@
 //!
 //! What draws a figure is the document's maker's: see [`Drawing`]. It is
 //! asked for the size the figure has on screen, on a thread of its own, and
-//! what it drew is kept until the size changes.
+//! what it drew is kept for as long as that size is in use.
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, Vec2};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Draws a figure's picture at the size it is shown.
 pub trait Drawing: Send + Sync + 'static {
-    /// The picture, `size` pixels across and down, or why there is none.
-    /// Called on a thread of its own.
-    fn draw(&self, size: [usize; 2]) -> Result<ColorImage, String>;
+    /// The picture, `size` pixels across and down, or why there is none: red,
+    /// green, blue and alpha of each pixel, the colors not multiplied by the
+    /// alpha. Called on a thread of its own.
+    fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String>;
+}
+
+/// What was drawn of a figure at one size. Its pixels never change.
+pub struct Picture {
+    id: u64,
+    size: [usize; 2],
+    rgba: Vec<u8>,
+    refused: OnceLock<String>,
+}
+impl Picture {
+    /// `rgba` is as [`Drawing::draw`] gives it.
+    pub fn new(size: [usize; 2], rgba: Vec<u8>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(rgba.len(), size[0] * size[1] * 4, "four bytes a pixel");
+        Arc::new(Self { id, size, rgba, refused: OnceLock::new() })
+    }
+    /// A number that no other picture of this process has, from 1 up.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    /// Its pixels across and down.
+    pub fn size(&self) -> [usize; 2] {
+        self.size
+    }
+    /// Its pixels, as [`Drawing::draw`] gives them.
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+    /// Say that a host that draws pages cannot show it, and why. Pages from
+    /// then on have that in its place, and not the picture.
+    pub fn refuse(&self, why: impl Into<String>) {
+        let _ = self.refused.set(why.into());
+    }
+    /// What [`Self::refuse`] was first told.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.get().map(String::as_str)
+    }
+}
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}, {:?})", self.id, self.size)
+    }
 }
 
 /// The most pixels a picture is drawn with, and the most along a side: one
@@ -31,20 +81,29 @@ pub struct Figure {
 
 #[derive(Default)]
 struct State {
-    /// The picture last drawn, and the size it was asked for at.
-    shown: Option<([usize; 2], TextureHandle)>,
-    /// One that was drawn and has not been shown yet.
-    drawn: Option<([usize; 2], Result<ColorImage, String>)>,
+    /// What was drawn, the last one last. A document can be shown at several
+    /// sizes at once.
+    pictures: Vec<Drawn>,
+    /// One that was drawn since it was last looked at.
+    drawn: Option<([usize; 2], Result<Arc<Picture>, String>)>,
     /// Why there is none at the size it was asked for at.
     failed: Option<([usize; 2], String)>,
     /// A thread is drawing it.
     drawing: bool,
 }
 
+struct Drawn {
+    picture: Arc<Picture>,
+    /// It was looked at since the last one was drawn.
+    used: bool,
+    /// The same for egui, once it was asked for.
+    texture: Option<TextureHandle>,
+}
+
 /// What there is of a figure's picture.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
-    Ready(TextureId),
+    Ready(Arc<Picture>),
     /// It is being drawn, and none was drawn before.
     Waiting,
     Failed(String),
@@ -101,22 +160,23 @@ impl Figure {
         let mut state = lock(&self.state);
         if let Some((size, drawn)) = state.drawn.take() {
             match drawn {
-                Ok(image) => {
-                    let options = egui::TextureOptions::LINEAR;
-                    state.shown = Some((size, ctx.load_texture("nfm-figure", image, options)));
+                Ok(picture) => {
+                    // Those of sizes that nothing has any more go.
+                    state.pictures.retain_mut(|drawn| std::mem::take(&mut drawn.used));
+                    state.pictures.push(Drawn { picture, used: false, texture: None });
                     state.failed = None;
                 }
-                Err(error) => (state.shown, state.failed) = (None, Some((size, error))),
+                Err(error) => {
+                    state.pictures.clear();
+                    state.failed = Some((size, error));
+                }
             }
         }
-        let have = state
-            .shown
-            .as_ref()
-            .is_some_and(|(size, _)| *size == wanted)
-            || state
-                .failed
-                .as_ref()
-                .is_some_and(|(size, _)| *size == wanted);
+        let exact = state.pictures.iter().position(|drawn| drawn.picture.size == wanted);
+        if let Some(at) = exact {
+            state.pictures[at].used = true;
+        }
+        let have = exact.is_some() || state.failed.as_ref().is_some_and(|(size, _)| *size == wanted);
         // One at a time: where the size changes while one is drawn, as a
         // pane is resized, the next is drawn at the size it has then.
         if !have && !state.drawing {
@@ -127,11 +187,28 @@ impl Figure {
                 }
             }
         }
-        match (&state.shown, &state.failed) {
-            (Some((_, texture)), _) => Look::Ready(texture.id()),
+        let shown = exact.map_or(state.pictures.last(), |at| state.pictures.get(at));
+        match (shown, &state.failed) {
+            (Some(drawn), _) => Look::Ready(drawn.picture.clone()),
             (None, Some((_, error))) => Look::Failed(error.clone()),
             (None, None) => Look::Waiting,
         }
+    }
+    /// The texture of `picture`, which [`Self::look`] just gave.
+    fn texture(&self, ctx: &Context, picture: &Picture) -> Option<TextureId> {
+        let mut state = lock(&self.state);
+        let drawn = state.pictures.iter_mut().find(|drawn| *drawn.picture == *picture)?;
+        let texture = drawn.texture.get_or_insert_with(|| {
+            let image = ColorImage::from_rgba_unmultiplied(picture.size, &picture.rgba);
+            ctx.load_texture("nfm-figure", image, egui::TextureOptions::LINEAR)
+        });
+        Some(texture.id())
+    }
+    /// Whether there is nothing of it being drawn.
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
+        let state = lock(&self.state);
+        !state.drawing && state.drawn.is_none()
     }
     /// Start drawing the picture. What is drawn waits for the state's lock,
     /// which the caller has.
@@ -143,7 +220,8 @@ impl Figure {
             // it is a figure that has no picture, and no more than that.
             let draw = std::panic::AssertUnwindSafe(|| drawing.draw(size));
             let drawn = std::panic::catch_unwind(draw)
-                .unwrap_or_else(|_| Err("it could not be drawn".into()));
+                .unwrap_or_else(|_| Err("it could not be drawn".into()))
+                .map(|rgba| Picture::new(size, rgba));
             {
                 let mut state = lock(&state);
                 state.drawn = Some((size, drawn));
@@ -180,11 +258,11 @@ mod tests {
         Mutex<mpsc::Receiver<Result<(), String>>>,
     );
     impl Drawing for Slow {
-        fn draw(&self, size: [usize; 2]) -> Result<ColorImage, String> {
+        fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
             self.0.send(size).unwrap();
             self.1.lock().unwrap().recv().unwrap()?;
             assert!(size != [13, 13], "a drawing that goes wrong");
-            Ok(ColorImage::filled(size, Color32::RED))
+            Ok([255, 0, 0, 255].repeat(size[0] * size[1]))
         }
     }
     #[test]
@@ -325,7 +403,7 @@ impl GridFigure {
     }
     /// Where the whole of it is drawn, on whole pixels, as each of the rows it
     /// is in works out: `row` is one of them, and `rect` is that row's.
-    fn target(&self, rect: egui::Rect, row: usize, cell: Vec2, scale: f32) -> egui::Rect {
+    pub(crate) fn target(&self, rect: egui::Rect, row: usize, cell: Vec2, scale: f32) -> egui::Rect {
         // What is halfway between two pixels, as a middle often is, comes out
         // a little to either side of that. All its rows take the same one.
         let pixel = |point: f32| (point * scale + 0.01).round() / scale;
@@ -371,9 +449,11 @@ impl GridFigure {
             painter.galley(target.min + egui::vec2(8.0, 4.0), galley, palette.muted);
         };
         match self.figure.look(ctx, size) {
-            Look::Ready(texture) => {
+            Look::Ready(picture) => {
                 let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                painter.image(texture, target, whole, Color32::WHITE);
+                if let Some(texture) = self.figure.texture(ctx, &picture) {
+                    painter.image(texture, target, whole, Color32::WHITE);
+                }
             }
             // It is there in a moment: say nothing for so short a time.
             Look::Waiting => {}

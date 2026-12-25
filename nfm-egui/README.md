@@ -224,18 +224,22 @@ provided bounds. Extremely small bounds still require enough room for an input.
 
 ## Pages drawn by the host
 
-A host that draws cells of its own, as a terminal does, can draw those of
-previews and output pages with it: implement `PagePainter` and give one to
-`Picker::set_page_painter` or `Output::set_page_painter`. Each picker and page
-needs its own. `paint` gets a `GridPage`, the cells with everything marked in
-them, and returns the shape that draws them, such as a paint callback. npicker
-draws what is not made of cells: a selection's fill below the shape, and figures
-and the lines under headings above it. The shape is added again, clipped, where
-a label is read on a figure.
+A host that draws cells and images of its own, as a terminal does, can draw
+previews of text and output pages with them: implement `PagePainter` and give one
+to `Picker::set_page_painter` or `Output::set_page_painter`. Each picker and page
+needs its own. `paint` gets a `GridPage` and returns the shape that draws it, such
+as a paint callback. npicker draws nothing beside it. A page is its cells, with
+everything marked in them, and its `marks`: figures, the lines under headings and
+all else that is not of cells, as rectangles in pixels of a color or a `Picture`,
+in the order they are drawn, between what is behind the cells and their text.
+
+A picture has a number of its own and never changes, so keep what was made of it
+by that. Call `Picture::refuse` for one that cannot be shown: the next page has
+the figure's description in its rows in place of it.
 
 `paint` is asked every pass, so keep the shape of a page that is as it was. A
-host that draws on another thread returns the last page it finished along with
-its shape, and asks for a repaint when the next is ready. `None` leaves the page
+host that draws on another thread returns the shape of the last page it finished,
+and asks for a repaint when the next is ready. `None` leaves the page
 to be drawn with egui's text. Rows drawn larger than the text are not larger in
 a host's drawing: leave the scales and the room under headings out of the theme.
 
