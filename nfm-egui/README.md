@@ -92,7 +92,6 @@ publishes what it prints, as a terminal shows it or laid out as markdown (the
 `nfm-markdown` crate). With `OutputConfig::from_start` the page is read as a
 document is, from its start, and a host that shows it in a pane of its own
 draws it there, with no frame, with `Output::keys_in` and `Output::paint_in`.
-`nfm-markdown-demo FILE` in `nfm-egui-demo` is such a host.
 
 The host also handles input routing, IME, platform output, repaint wakeups and
 buffer presentation. The context's repaint callback wakes the host on background
@@ -234,9 +233,17 @@ all else that is not of cells, as rectangles in pixels of a color or a `Picture`
 in the order they are drawn, between what is behind the cells and their text. A
 picture's preview is a page with no cells and one mark.
 
+Only a host draws figures and the lines under headings. Without one, and in a
+page that it leaves, a figure's rows have its description. So a program with no such
+host lays its documents out without them: `nfm_markdown::Theme::figures` and
+`heading_line` are `None` unless it says otherwise.
+
 A picture has a number of its own and never changes, so keep what was made of it
 by that. Call `Picture::refuse` for one that cannot be shown: the next page has
-the figure's description in its rows in place of it, or why you refused it.
+the figure's description in its rows in place of it, or why you refused it. The
+pixels of figures out of view are kept, up to 128 MiB of them for the process, and
+then those looked at longest ago are let go of and drawn again when they are next
+in view. What a page that you hold has stays.
 
 `paint` is asked every pass, so keep the shape of a page that is as it was. A
 host that draws on another thread returns the shape of the last page it finished,

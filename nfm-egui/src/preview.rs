@@ -584,7 +584,6 @@ fn paint_grid(
     }
     let typography = &appearance.typography;
     let row_height = typography.page_row(ui.ctx());
-    let cell = egui::vec2(typography.cell_width.max(1.0), row_height);
     let mut origin = ui.cursor().min;
     // Cells that a host has given in whole pixels start on one, as the host's
     // own would: egui may have the place a little beside it.
@@ -652,13 +651,9 @@ fn paint_grid(
                 },
             );
         }
-        // Over what is behind the cells, and under what is in them:
-        // the labels of quick select are read on a figure.
-        for figure in figures.iter().filter(|figure| figure.has_row(y)) {
-            figure.paint_row(ui, rect, y, cell, appearance);
-        }
-        let across = columns as f32 * typography.cell_width.max(1.0);
-        paint_foot(&painter, rect, row_height, across, row);
+        // A host draws figures. Here one is its description, which its rows
+        // have to be searched.
+        let described = figures.iter().any(|figure| figure.has_row(y));
         for (x, cell) in row.iter().enumerate() {
             let cell_rect = egui::Rect::from_min_size(
                 rect.min + egui::vec2(x as f32 * cell_width, 0.0),
@@ -669,7 +664,7 @@ fn paint_grid(
             } else {
                 (cell.foreground, cell.background)
             };
-            if !cell.invisible {
+            if !cell.invisible || described {
                 let mut format = egui::TextFormat {
                     font_id: if cell.bold {
                         bold.clone()
@@ -710,25 +705,6 @@ fn paint_grid(
                 }
             }
         }
-    }
-}
-
-/// Paint what is under the text of `row`, which is `rect`: the line under a
-/// heading, along the bottom of its text and as wide as the page's cells at
-/// the text size, whatever the row's own size is.
-fn paint_foot(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    text_height: f32,
-    width: f32,
-    row: &[PreviewCell],
-) {
-    if let Some(color) = row.first().and_then(|cell| cell.foot.line) {
-        painter.hline(
-            rect.left()..=rect.left() + width.min(rect.width()),
-            rect.top() + text_height - 1.0,
-            egui::Stroke::new(1.0, color),
-        );
     }
 }
 

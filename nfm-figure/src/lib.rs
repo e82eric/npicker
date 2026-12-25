@@ -81,7 +81,8 @@ const MOST_BYTES: usize = 32 * 1024 * 1024;
 static MADE: OnceLock<Mutex<HashMap<(String, Colors), Weak<Figure>>>> = OnceLock::new();
 
 /// `source` as a figure in `colors`, or why it is none. `description` is for
-/// a search to find it by; without one, what the SVG says of itself.
+/// a search to find it by, and is seen where it is not drawn; without one, what
+/// the SVG says of itself.
 pub fn svg(source: &str, description: &str, colors: &Colors) -> Result<Arc<Figure>, String> {
     if source.len() > MOST_SVG {
         return Err(format!("an SVG is no more than {} MiB", MOST_SVG >> 20));
@@ -96,11 +97,8 @@ pub fn svg(source: &str, description: &str, colors: &Colors) -> Result<Arc<Figur
     }
     made.retain(|_, figure| figure.strong_count() > 0);
     let drawing = Svg::new(source, colors)?;
-    let description = if description.is_empty() {
-        drawing.says.clone()
-    } else {
-        description.to_owned()
-    };
+    let description = [description, &drawing.says, "a diagram"];
+    let description = description.into_iter().find(|text| !text.is_empty()).unwrap_or_default().to_owned();
     let figure = Figure::new(drawing.size, description, source, drawing);
     made.insert(key, Arc::downgrade(&figure));
     Ok(figure)

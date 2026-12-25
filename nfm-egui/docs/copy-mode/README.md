@@ -79,9 +79,10 @@ arithmetic of heights for the picker's preview and the output page.
 ### Figures
 
 A line of a styled document can be a figure (`DocumentBuilder::push_figure`):
-a picture that takes as many rows of text as it is tall. Its rows are rows
-like any other, so a page scrolls through a figure a row at a time and can
-start or end in one. What differs:
+a picture that takes as many rows of text as it is tall. A host that paints pages
+draws it; without one its rows have its description. Its rows are rows like any
+other, so a page scrolls through a figure a row at a time and can start or end in
+one. What differs:
 
 - `j` and `k` move through it row by row, though they pass a line of text
   that wraps in one step (`CopyDocument::step_row`), and the whole figure is

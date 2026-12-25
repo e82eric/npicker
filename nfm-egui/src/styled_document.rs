@@ -74,7 +74,8 @@ pub struct LineFormat {
 /// What a row has under its text, as part of the row.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Foot {
-    /// A thin line in this color across the pane, along the text's bottom.
+    /// A thin line in this color across the pane, along the text's bottom. Only
+    /// a host that paints pages draws it.
     pub line: Option<egui::Color32>,
     /// The room left below that, as a multiple of a text row's height: the
     /// row is that much taller.

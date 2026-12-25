@@ -36,8 +36,9 @@ pub struct Theme {
     /// Heading sizes by level, as multiples of the text size. Deeper levels
     /// are the text size; empty leaves every heading at it.
     pub heading_scales: Vec<f32>,
-    /// The line across the pane under a heading of the first two levels.
-    /// `None` underlines the first level's text instead.
+    /// The line across the pane under a heading of the first two levels, which
+    /// only a host that paints pages draws. `None` underlines the first level's
+    /// text instead.
     pub heading_line: Option<Color32>,
     /// The room under a heading, in rows of text, as part of its row and in
     /// place of a blank row. With none, what follows is right under it.
@@ -58,8 +59,10 @@ pub struct Theme {
     pub alerts: [Color32; 5],
     /// Whether a link's address is shown after its text.
     pub link_destinations: bool,
-    /// What diagrams are drawn in.
-    pub figures: nfm_figure::Colors,
+    /// What diagrams are drawn in, for a host that paints pages. With `None`
+    /// there are none: a fence of `svg` is its code, and a picture its
+    /// description.
+    pub figures: Option<nfm_figure::Colors>,
 }
 /// The files a document can show pictures from: the bytes of the one a
 /// picture's address names, if there is one.
@@ -74,7 +77,7 @@ impl Default for Theme {
                 Color32::from_rgb(0x8e, 0xc0, 0x7c),
             ],
             heading_scales: vec![1.5, 1.2],
-            heading_line: Some(Color32::from_rgb(0x66, 0x5c, 0x54)),
+            heading_line: None,
             heading_space: HEADING_SPACE,
             code: Color32::from_rgb(0xfe, 0x80, 0x19),
             code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
@@ -91,7 +94,7 @@ impl Default for Theme {
                 Color32::from_rgb(0xfb, 0x49, 0x34),
             ],
             link_destinations: true,
-            figures: nfm_figure::Colors::default(),
+            figures: None,
         }
     }
 }
@@ -251,12 +254,12 @@ impl DocumentWriter {
         self.end_line();
     }
     /// Lays out `markdown` from the start of a line. A picture in it is its
-    /// description: see `markdown_with`. A fence of `svg` is drawn.
+    /// description: see `markdown_with`.
     pub fn markdown(&mut self, markdown: &str, theme: &Theme) {
         self.markdown_with(markdown, theme, &|_| None);
     }
-    /// `markdown`, whose pictures are those of `files`. One that is not
-    /// there, or is no picture, is its description.
+    /// `markdown`, whose pictures are those of `files`, if `theme` has figures.
+    /// One that is not there, or is no picture, is its description.
     pub fn markdown_with(&mut self, markdown: &str, theme: &Theme, files: Files<'_>) {
         self.finish_line();
         Markdown::new(self, theme, files).render(markdown);
@@ -676,7 +679,7 @@ impl<'a> Markdown<'a> {
     /// The picture whose description was read. What is not one is said as a
     /// picture there is no file for is, with why.
     fn end_picture(&mut self) {
-        let Some(picture) = self.picture.take() else {
+        let (Some(picture), Some(colors)) = (self.picture.take(), &self.theme.figures) else {
             return;
         };
         let Picture {
@@ -686,7 +689,8 @@ impl<'a> Markdown<'a> {
         } = picture;
         let source = format!("![{description}]({address})");
         let path = address.split(['?', '#']).next().unwrap_or_default();
-        match nfm_figure::picture(&bytes, path, &description, &source, &self.theme.figures) {
+        let said = if description.is_empty() { &address } else { &description };
+        match nfm_figure::picture(&bytes, path, said, &source, colors) {
             Ok(figure) => {
                 for link in &mut self.links {
                     link.text.push_str(&description);
@@ -695,7 +699,6 @@ impl<'a> Markdown<'a> {
             }
             Err(error) => {
                 let style = self.marker_style();
-                let said = if description.is_empty() { &address } else { &description };
                 self.inline(&format!("[image: {said}: {error}]"), style);
             }
         }
@@ -704,8 +707,10 @@ impl<'a> Markdown<'a> {
     /// The fence of `svg` that was read, drawn. One that is not an SVG is
     /// shown as the code it is, after why.
     fn end_svg(&mut self) {
-        let source = self.svg.take().unwrap_or_default();
-        match nfm_figure::svg(&source, "", &self.theme.figures) {
+        let (Some(source), Some(colors)) = (self.svg.take(), &self.theme.figures) else {
+            return;
+        };
+        match nfm_figure::svg(&source, "", colors) {
             Ok(figure) => {
                 self.gap &= !self.told;
                 self.figure(figure);
@@ -902,7 +907,7 @@ impl<'a> Markdown<'a> {
                 self.out.end_line();
             }
             Tag::CodeBlock(CodeBlockKind::Fenced(language))
-                if language.trim().eq_ignore_ascii_case("svg") =>
+                if self.theme.figures.is_some() && language.trim().eq_ignore_ascii_case("svg") =>
             {
                 self.out.finish_line();
                 self.svg = Some(String::new());
@@ -989,7 +994,8 @@ impl<'a> Markdown<'a> {
             }),
             Tag::Image { dest_url, .. } => {
                 // A heading or a table's cell has no room for one.
-                if self.table.is_none()
+                if self.theme.figures.is_some()
+                    && self.table.is_none()
                     && self.heading.is_none()
                     && let Some(bytes) = (self.files)(&dest_url)
                 {
@@ -1222,11 +1228,18 @@ mod tests {
         written(markdown).texts()
     }
 
+    /// A theme with figures.
+    fn drawn() -> Theme {
+        Theme {
+            figures: Some(Default::default()),
+            ..Default::default()
+        }
+    }
     /// The document of `markdown` with the files `files`, in a pane 40 cells
     /// across.
     fn shown(markdown: &str, files: Files<'_>) -> Arc<nfm_egui::styled_document::DocumentLayout> {
         let mut writer = DocumentWriter::default();
-        writer.markdown_with(markdown, &Theme::default(), files);
+        writer.markdown_with(markdown, &drawn(), files);
         let cell = nfm_egui::egui::vec2(10.0, 20.0);
         writer
             .finish()
@@ -1273,9 +1286,25 @@ mod tests {
             assert_eq!(last, row, "{above}");
         }
 
-        let code = lines("```svg\n<svg>\n```\n");
+        let mut code = DocumentWriter::default();
+        code.markdown("```svg\n<svg>\n```\n", &drawn());
+        let code = code.texts();
         assert!(code[0].starts_with("svg: "), "{code:?}");
         assert_eq!(code[1], "  <svg>");
+        // One that says nothing of itself has a description all the same.
+        let silent = shown("```svg\n<svg viewBox=\"0 0 9 9\"/>\n```\n\n![](a.svg)", &files);
+        let said: Vec<_> = self::figures(&silent).iter().map(|figure| figure.figure.description().to_owned()).collect();
+        assert_eq!(said, ["a diagram", "a.svg"]);
+    }
+
+    #[test]
+    fn a_theme_with_no_figures_has_code_and_descriptions() {
+        let files = |name: &str| (name == "a.svg").then(|| SMALL.as_bytes().to_vec());
+        let mut writer = DocumentWriter::default();
+        let text = format!("# Head\n\n```svg\n{SMALL}\n```\n\n![said](a.svg) after");
+        writer.markdown_with(&text, &Theme::default(), &files);
+        let code = format!("  {SMALL}");
+        assert_eq!(writer.texts(), ["Head", "svg", &code, "", "[image: said] after", ""]);
     }
 
     #[test]
@@ -1493,7 +1522,7 @@ mod tests {
         let row = |text: &str, under, underline| (text.to_string(), under, underline);
         // The first heading's text is larger, so it takes two rows.
         assert_eq!(
-            rows(&Theme::default()),
+            rows(&Theme { heading_line: Some(Color32::RED), ..Theme::default() }),
             [
                 row("One", false, false),
                 row("two", true, false),
@@ -1502,12 +1531,8 @@ mod tests {
                 row("text", false, false),
             ]
         );
-        let without = Theme {
-            heading_line: None,
-            ..Theme::default()
-        };
         assert_eq!(
-            rows(&without),
+            rows(&Theme::default()),
             [
                 row("One", false, true),
                 row("two", false, true),

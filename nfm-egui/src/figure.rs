@@ -7,7 +7,7 @@
 //! asked for the size the figure has on screen, on a thread of its own, and
 //! what it drew is kept for as long as that size is in use, and there is room
 //! for it: see `MOST_KEPT`.
-use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, Vec2};
+use egui::{Color32, Context, Vec2};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
@@ -67,7 +67,7 @@ impl std::fmt::Debug for Picture {
     }
 }
 
-/// The most bytes that are kept of pictures that nothing shows, of all figures
+/// The most bytes that are kept of pictures that no page has, of all figures
 /// there are. One that is let go of is drawn again when it is next looked at,
 /// which for a large diagram takes 30 to 60 ms.
 const MOST_KEPT: usize = 128 * 1024 * 1024;
@@ -104,8 +104,6 @@ struct Drawn {
     /// It was looked at since the last one was drawn.
     used: bool,
     looked: Looked,
-    /// The same for egui, once it was asked for.
-    texture: Option<TextureHandle>,
 }
 
 /// When something was last looked at.
@@ -183,7 +181,7 @@ impl Figure {
                 Ok(picture) => {
                     // Those of sizes that nothing has any more go.
                     state.pictures.retain_mut(|drawn| std::mem::take(&mut drawn.used));
-                    state.pictures.push(Drawn { picture, used: false, looked, texture: None });
+                    state.pictures.push(Drawn { picture, used: false, looked });
                     state.failed = None;
                 }
                 Err(error) => {
@@ -231,21 +229,15 @@ impl Figure {
         }
         look
     }
-    /// The texture of `picture`, which [`Self::look`] just gave.
-    fn texture(&self, ctx: &Context, picture: &Picture) -> Option<TextureId> {
-        let mut state = lock(&self.state);
-        let drawn = state.pictures.iter_mut().find(|drawn| *drawn.picture == *picture)?;
-        let texture = drawn.texture.get_or_insert_with(|| {
-            let image = ColorImage::from_rgba_unmultiplied(picture.size, &picture.rgba);
-            ctx.load_texture("nfm-figure", image, egui::TextureOptions::LINEAR)
-        });
-        Some(texture.id())
-    }
     /// Whether there is nothing of it being drawn.
     #[cfg(test)]
     pub(crate) fn is_settled(&self) -> bool {
         let state = lock(&self.state);
         !state.drawing && state.drawn.is_none()
+    }
+    #[cfg(test)]
+    pub(crate) fn was_asked_for(&self) -> bool {
+        lock(&self.state).looked != Looked::default()
     }
     /// Start drawing the picture. What is drawn waits for the state's lock,
     /// which the caller has.
@@ -275,9 +267,9 @@ static LOOKS: AtomicU64 = AtomicU64::new(0);
 static KEPT: Mutex<Vec<Weak<Mutex<State>>>> = Mutex::new(Vec::new());
 
 /// Let go of the pictures of `states` that were looked at longest ago, until
-/// those that nothing shows have no more than `most` bytes. A host shows those
-/// that its pages have. Without one, those are shown that were looked at in
-/// this `pass`, which may not have come to all of them yet, or the last one.
+/// those that no page has have no more than `most` bytes. What was looked at in
+/// this `pass`, or the last one, is in view all the same: its page is only being
+/// made.
 fn let_go(states: &[Arc<Mutex<State>>], pass: u64, most: usize) {
     let mut unseen = Vec::new();
     for owner in states {
@@ -424,7 +416,7 @@ mod tests {
         };
         let show = |shown: &[&Arc<Figure>]| {
             let look = || shown.iter().filter(|figure| matches!(figure.look(&ctx, size), Look::Ready(_))).count();
-            pass(&mut || drop(look()));
+            pass(&mut || _ = look());
             shown.iter().for_each(|figure| is_drawn(figure));
             pass(&mut || assert_eq!(look(), shown.len()));
         };
@@ -462,44 +454,23 @@ mod tests {
             assert!(figures.iter().all(|figure| has(figure) == 1));
         }
     }
-    /// 165 pixels in the middle of six rows of 32: half a pixel is left over.
+    /// 165 pixels in the middle of six rows of 32, with half a pixel left over.
+    /// Moved by a row it is moved by exactly that.
     #[test]
-    fn every_row_of_a_figure_has_it_in_the_same_place() {
+    fn a_figure_is_as_far_into_its_rows_wherever_they_are() {
         let figure = Figure::new(
             egui::vec2(260.0, 110.0),
             "",
             "",
             Slow(mpsc::sync_channel(1).0, Mutex::new(mpsc::channel().1)),
         );
-        let scale = 1.5;
-        let cell = egui::vec2(14.0, 32.0) / scale;
-        for first in 0..60 {
-            let grid = GridFigure {
-                figure: figure.clone(),
-                row: first,
-                rows: 6,
-                column: 0,
-                columns: 60,
-                tint: None,
-                outline: None,
-            };
-            let mut places = Vec::new();
-            // As npicker lays rows out, and beside text that a host draws.
-            let mut top = 49.0 / scale;
-            for row in 0..first as usize + 6 {
-                let other = 49.0 / scale + row as f32 * cell.y;
-                for top in [top, other] {
-                    let at = egui::pos2(41.0 / scale, top);
-                    let rect = egui::Rect::from_min_size(at, egui::vec2(600.0, cell.y));
-                    if grid.has_row(row) {
-                        let target = grid.target(rect, row, cell, scale);
-                        places.push(((target.min.to_vec2() * scale).round(), target.size()));
-                    }
-                }
-                top += cell.y;
-            }
-            assert_eq!(places.len(), 12);
-            assert!(places.iter().all(|place| *place == places[0]), "{places:?}");
+        let (scale, cell) = (1.5, egui::vec2(14.0, 32.0) / 1.5);
+        for row in -5..60 {
+            let (rows, column, columns) = (6, 2, 60);
+            let grid = GridFigure { figure: figure.clone(), row, rows, column, columns, tint: None, outline: None };
+            let place = grid.place(cell, scale) * scale;
+            let at = [place.left(), place.top(), place.width(), place.height()].map(f32::round);
+            assert_eq!(at, [28.0, row as f32 * 32.0 + 14.0, 390.0, 165.0]);
         }
     }
     #[test]
@@ -524,7 +495,9 @@ mod tests {
 }
 
 /// Where a figure is on a page of rows. Its rows are drawn like any others,
-/// under it: they are blank unless something marks them.
+/// under it: they are blank unless something marks them. Only a host draws
+/// figures: see [`PagePainter`](crate::PagePainter). Without one the rows have
+/// its description.
 #[derive(Clone, Debug)]
 pub struct GridFigure {
     pub figure: Arc<Figure>,
@@ -545,18 +518,14 @@ impl GridFigure {
         let row = row as isize;
         row >= self.row && row < self.row + self.rows as isize
     }
-    /// Where the whole of it is drawn, on whole pixels, as each of the rows it
-    /// is in works out: `row` is one of them, and `rect` is that row's.
-    pub(crate) fn target(&self, rect: egui::Rect, row: usize, cell: Vec2, scale: f32) -> egui::Rect {
+    /// Where the whole of it is drawn on a page of cells `cell` points large, on
+    /// whole pixels from the page's top left.
+    pub(crate) fn place(&self, cell: Vec2, scale: f32) -> egui::Rect {
         // What is halfway between two pixels, as a middle often is, comes out
-        // a little to either side of that. All its rows take the same one.
+        // a little to either side of that, and other in each row it starts in.
         let pixel = |point: f32| (point * scale + 0.01).round() / scale;
         let place = egui::Rect::from_min_size(
-            rect.min
-                + egui::vec2(
-                    self.column as f32 * cell.x,
-                    (self.row - row as isize) as f32 * cell.y,
-                ),
+            egui::pos2(self.column as f32 * cell.x, self.row as f32 * cell.y),
             egui::vec2(self.columns as f32 * cell.x, self.rows as f32 * cell.y),
         );
         // A pane laid out for other cells has other room than it was given.
@@ -565,55 +534,5 @@ impl GridFigure {
         let size = egui::vec2(pixel(size.x).max(1.0), pixel(size.y).max(1.0));
         let at = egui::pos2(pixel(place.left()), pixel(place.center().y - size.y / 2.0));
         egui::Rect::from_min_size(at, size)
-    }
-
-    /// Draw the part of it in page row `row`, which is drawn at `rect`.
-    pub(crate) fn paint_row(
-        &self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        row: usize,
-        cell: Vec2,
-        appearance: &crate::Appearance,
-    ) {
-        let ctx = ui.ctx();
-        let target = self.target(rect, row, cell, ctx.pixels_per_point());
-        let size = target.size();
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let say = |text: String| {
-            let palette = &appearance.palette;
-            painter.rect_stroke(
-                target.shrink(0.5),
-                4.0,
-                egui::Stroke::new(1.0, palette.divider.gamma_multiply(0.6)),
-                egui::StrokeKind::Inside,
-            );
-            let font = appearance.typography.normal.clone();
-            let galley = painter.layout(text, font, palette.muted, (size.x - 16.0).max(1.0));
-            painter.galley(target.min + egui::vec2(8.0, 4.0), galley, palette.muted);
-        };
-        match self.figure.look(ctx, size) {
-            Look::Ready(picture) => {
-                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                if let Some(texture) = self.figure.texture(ctx, &picture) {
-                    painter.image(texture, target, whole, Color32::WHITE);
-                }
-            }
-            // It is there in a moment: say nothing for so short a time.
-            Look::Waiting => {}
-            Look::Failed(error) if self.figure.description.is_empty() => say(error),
-            Look::Failed(error) => say(format!("{}\n{error}", self.figure.description)),
-        }
-        if let Some(tint) = self.tint {
-            painter.rect_filled(target, 0.0, tint.gamma_multiply(0.4));
-        }
-        if let Some(outline) = self.outline {
-            painter.rect_stroke(
-                target,
-                4.0,
-                egui::Stroke::new(1.5, outline),
-                egui::StrokeKind::Inside,
-            );
-        }
     }
 }
