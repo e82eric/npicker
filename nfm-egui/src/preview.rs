@@ -1,6 +1,6 @@
 use crate::preview_copy::GutterNumber;
 use crate::styled_document::{DocumentLayout, StyledDocument};
-use crate::{Appearance, GridPage, PagePainter, Selection, page_painter};
+use crate::{Appearance, GridPage, PagePainter, Picture, Selection, page_painter};
 use crossbeam_channel::{Sender, bounded};
 use egui::{Color32, Context};
 use std::borrow::Cow;
@@ -22,12 +22,6 @@ pub struct PreviewCell {
     pub inverse: bool,
     pub invisible: bool,
     pub faint: bool,
-    /// How large the cell is drawn, as a multiple of the text size. The cells
-    /// of a row share it: the row is as tall as its first cell.
-    pub scale: f32,
-    /// What is under the text of the cell's row, which the cells of a row
-    /// share as they do its size.
-    pub foot: crate::styled_document::Foot,
 }
 impl Default for PreviewCell {
     fn default() -> Self {
@@ -43,8 +37,6 @@ impl Default for PreviewCell {
             inverse: false,
             invisible: false,
             faint: false,
-            scale: 1.0,
-            foot: Default::default(),
         }
     }
 }
@@ -60,8 +52,6 @@ pub enum Preview {
     Grid {
         columns: usize,
         cells: Vec<PreviewCell>,
-        /// The pictures drawn on the page's rows.
-        figures: Vec<crate::figure::GridFigure>,
         total_rows: usize,
         /// The rows' logical lines, for the line-number gutter. None leaves the
         /// page unnumbered, as for pages cut from a larger host snapshot.
@@ -93,7 +83,7 @@ impl GridLines {
 
 /// A picture that is a preview by itself.
 pub struct PreviewImage {
-    picture: Arc<crate::figure::Picture>,
+    picture: Arc<Picture>,
     /// The same for egui, once it was drawn without a host.
     texture: std::sync::OnceLock<egui::TextureHandle>,
 }
@@ -102,11 +92,11 @@ impl PreviewImage {
     /// and down, the colors not multiplied by the alpha.
     pub fn new(size: [usize; 2], rgba: Vec<u8>) -> Self {
         Self {
-            picture: crate::figure::Picture::new(size, rgba),
+            picture: Picture::new(size, rgba),
             texture: std::sync::OnceLock::new(),
         }
     }
-    pub fn picture(&self) -> &Arc<crate::figure::Picture> {
+    pub fn picture(&self) -> &Arc<Picture> {
         &self.picture
     }
     /// Its size where there are `room` points for it: a point for each pixel,
@@ -142,8 +132,6 @@ pub struct PreviewRequest<T> {
     pub initial_page: bool,
     pub columns: u16,
     pub rows: u16,
-    /// The size of a cell, in points: a figure takes the rows it needs of them.
-    pub cell: egui::Vec2,
     /// Row offset from the start of the document.
     pub scroll_offset: usize,
     pub foreground: Color32,
@@ -439,13 +427,7 @@ pub(crate) fn paint_page(
     if let Some(painter) = painter
         && matches!(*preview, Preview::Grid { columns: 1.., .. })
     {
-        let Preview::Grid {
-            columns,
-            cells,
-            figures,
-            ..
-        } = preview.into_owned()
-        else {
+        let Preview::Grid { columns, cells, .. } = preview.into_owned() else {
             unreachable!("it is a grid");
         };
         let mut page = GridPage {
@@ -460,12 +442,10 @@ pub(crate) fn paint_page(
         if let Some(gutter) = &gutter {
             page.number(gutter, &appearance.palette);
         }
-        let muted = appearance.palette.muted;
-        if let Err(cells) = page_painter::paint(ui, painter, page, &figures, &fills, muted) {
-            paint_grid(ui, columns, &cells, &figures, &fills, appearance, rows);
+        if let Err(cells) = page_painter::paint(ui, painter, page, &fills) {
+            paint_grid(ui, columns, &cells, &fills, appearance, rows);
             if let Some(gutter) = &gutter {
-                let sizes: Vec<_> = cells.chunks(columns).take(rows).map(row_size).collect();
-                gutter.paint(ui, start, &sizes, appearance);
+                gutter.paint(ui, start, appearance);
             }
         }
         return;
@@ -496,17 +476,12 @@ pub(crate) fn paint_page(
                 Color32::WHITE,
             );
         }
-        Preview::Grid {
-            columns,
-            cells,
-            figures,
-            ..
-        } => {
-            paint_grid(ui, *columns, cells, figures, &fills, appearance, rows);
+        Preview::Grid { columns, cells, .. } => {
+            paint_grid(ui, *columns, cells, &fills, appearance, rows);
         }
     }
     if let Some(gutter) = &gutter {
-        gutter.paint(ui, start, &row_sizes(&preview, rows), appearance);
+        gutter.paint(ui, start, appearance);
     }
 }
 
@@ -521,14 +496,7 @@ pub(crate) struct Gutter {
 impl Gutter {
     /// Paint them left of `start`, where the page is: right-aligned beside the
     /// cell left empty, or from the left edge if they are left-aligned.
-    /// `sizes` are the rows that are known.
-    fn paint(
-        &self,
-        ui: &egui::Ui,
-        start: egui::Pos2,
-        sizes: &[RowSize],
-        appearance: &Appearance,
-    ) {
+    fn paint(&self, ui: &egui::Ui, start: egui::Pos2, appearance: &Appearance) {
         let typography = &appearance.typography;
         let row_height = typography.page_row(ui.ctx());
         let cell_width = typography.cell_width.max(1.0);
@@ -538,9 +506,6 @@ impl Gutter {
         );
         let right = rect.right() - cell_width;
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        // Rows drawn larger than the text, such as headings, are taller: a
-        // number is centered beside its row, at the text size.
-        let spans = row_spans(ui.ctx(), typography, sizes.iter().copied());
         for (y, number) in self.numbers.iter().enumerate() {
             let Some(number) = number else {
                 continue;
@@ -550,15 +515,7 @@ impl Gutter {
             } else {
                 (typography.normal.clone(), appearance.palette.muted)
             };
-            let y = match (spans.get(y), spans.last()) {
-                (Some(span), _) => rect.top() + span.top + span.text / 2.0,
-                // Past the rows whose sizes are known, rows are text-sized.
-                (None, Some(last)) => {
-                    let below = (y - spans.len()) as f32 * row_height;
-                    rect.top() + last.top + last.height + below + row_height / 2.0
-                }
-                (None, None) => rect.top() + (y as f32 + 0.5) * row_height,
-            };
+            let y = rect.top() + (y as f32 + 0.5) * row_height;
             let (x, align) = if number.left_aligned {
                 (rect.left(), egui::Align2::LEFT_CENTER)
             } else {
@@ -574,7 +531,6 @@ fn paint_grid(
     ui: &mut egui::Ui,
     columns: usize,
     cells: &[PreviewCell],
-    figures: &[crate::figure::GridFigure],
     fills: &[(egui::Rect, Color32)],
     appearance: &Appearance,
     rows: usize,
@@ -584,6 +540,7 @@ fn paint_grid(
     }
     let typography = &appearance.typography;
     let row_height = typography.page_row(ui.ctx());
+    let cell_width = typography.cell_width.max(1.0);
     let mut origin = ui.cursor().min;
     // Cells that a host has given in whole pixels start on one, as the host's
     // own would: egui may have the place a little beside it.
@@ -598,44 +555,14 @@ fn paint_grid(
             .with_clip_rect(pane)
             .rect_filled(rect.translate(origin.to_vec2()), 0.0, *color);
     }
-    // Larger rows take more of the pane, so it holds fewer of them:
-    // the row that crosses its end is cut off there.
-    let mut remaining = rows as f32 * row_height;
-    let mut top = origin.y;
     for (y, row) in cells.chunks(columns).take(rows).enumerate() {
-        let size = row_size(row);
-        let scale = size.scale;
-        // The row's text, and with what is under it.
-        let row_height = typography.scaled_preview_row_height(ui.ctx(), scale);
-        let whole = size.height(ui.ctx(), typography);
-        let cell_width = typography.cell_width.max(1.0) * scale;
-        let shown = if remaining + 0.01 >= whole {
-            whole
-        } else {
-            remaining
-        };
-        if shown <= 0.0 {
-            break;
-        }
-        remaining -= shown;
-        let size = egui::vec2(ui.available_width(), shown);
+        let size = egui::vec2(ui.available_width(), row_height);
         ui.allocate_exact_size(size, egui::Sense::hover());
         // Not where egui has it, which rounds the height of every row: after
-        // some of them they would not be where `row_spans` says.
-        let rect = egui::Rect::from_min_size(egui::pos2(origin.x, top), size);
-        top += shown;
+        // some of them they would not be where the fills are.
+        let top = origin + egui::vec2(0.0, y as f32 * row_height);
+        let rect = egui::Rect::from_min_size(top, size);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        // A larger row's cells past the pane's edge are never seen.
-        let in_view = if scale == 1.0 {
-            row.len()
-        } else {
-            ((rect.width() / cell_width).ceil() as usize).min(row.len())
-        };
-        let row = &row[..in_view];
-        let (normal, bold) = (
-            scaled_font(&typography.normal, scale),
-            scaled_font(&typography.bold, scale),
-        );
         for (x, cell) in row.iter().enumerate() {
             let rect = egui::Rect::from_min_size(
                 rect.min + egui::vec2(x as f32 * cell_width, 0.0),
@@ -651,9 +578,6 @@ fn paint_grid(
                 },
             );
         }
-        // A host draws figures. Here one is its description, which its rows
-        // have to be searched.
-        let described = figures.iter().any(|figure| figure.has_row(y));
         for (x, cell) in row.iter().enumerate() {
             let cell_rect = egui::Rect::from_min_size(
                 rect.min + egui::vec2(x as f32 * cell_width, 0.0),
@@ -664,12 +588,12 @@ fn paint_grid(
             } else {
                 (cell.foreground, cell.background)
             };
-            if !cell.invisible || described {
+            if !cell.invisible {
                 let mut format = egui::TextFormat {
                     font_id: if cell.bold {
-                        bold.clone()
+                        typography.bold.clone()
                     } else {
-                        normal.clone()
+                        typography.normal.clone()
                     },
                     color: if cell.faint {
                         fg.gamma_multiply(0.6)
@@ -691,96 +615,20 @@ fn paint_grid(
                 if cell.underline {
                     painter.line_segment(
                         [
-                            cell_rect.left_bottom() - egui::vec2(0.0, 2.0 * scale),
-                            cell_rect.right_bottom() - egui::vec2(0.0, 2.0 * scale),
+                            cell_rect.left_bottom() - egui::vec2(0.0, 2.0),
+                            cell_rect.right_bottom() - egui::vec2(0.0, 2.0),
                         ],
-                        egui::Stroke::new(scale, cell.underline_color),
+                        egui::Stroke::new(1.0, cell.underline_color),
                     );
                 }
                 if cell.strikethrough {
                     painter.line_segment(
                         [cell_rect.left_center(), cell_rect.right_center()],
-                        egui::Stroke::new(scale, fg),
+                        egui::Stroke::new(1.0, fg),
                     );
                 }
             }
         }
-    }
-}
-
-/// How large a row is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct RowSize {
-    /// Its text, as a multiple of the text size.
-    pub(crate) scale: f32,
-    /// The room under its text, as a multiple of a text row's height.
-    pub(crate) space: f32,
-}
-impl RowSize {
-    pub(crate) const TEXT: Self = Self {
-        scale: 1.0,
-        space: 0.0,
-    };
-    /// How tall the row is, in points.
-    fn height(self, ctx: &Context, typography: &crate::appearance::Typography) -> f32 {
-        typography.scaled_preview_row_height(ctx, self.scale + self.space)
-    }
-}
-/// Where a row is in a pane, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct RowSpan {
-    /// How far it starts below the pane's top.
-    pub(crate) top: f32,
-    /// How tall its text is.
-    pub(crate) text: f32,
-    /// How tall it is, with what is under its text.
-    pub(crate) height: f32,
-}
-
-/// How large a grid row is, which its first cell says.
-pub(crate) fn row_size(row: &[PreviewCell]) -> RowSize {
-    row.first().map_or(RowSize::TEXT, |cell| RowSize {
-        scale: crate::styled_document::line_scale(cell.scale),
-        space: crate::styled_document::row_space(cell.foot.space),
-    })
-}
-
-/// The size of each of a grid's rows, at most `rows` of them.
-pub(crate) fn row_sizes(preview: &Preview, rows: usize) -> Vec<RowSize> {
-    match preview {
-        Preview::Grid { columns, cells, .. } if *columns > 0 => {
-            cells.chunks(*columns).take(rows).map(row_size).collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Where rows of `sizes` are in a pane, as `paint` lays them out.
-pub(crate) fn row_spans(
-    ctx: &Context,
-    typography: &crate::appearance::Typography,
-    sizes: impl IntoIterator<Item = RowSize>,
-) -> Vec<RowSpan> {
-    let mut top = 0.0;
-    sizes
-        .into_iter()
-        .map(|size| {
-            let span = RowSpan {
-                top,
-                text: typography.scaled_preview_row_height(ctx, size.scale),
-                height: size.height(ctx, typography),
-            };
-            top += span.height;
-            span
-        })
-        .collect()
-}
-
-fn scaled_font(font: &egui::FontId, scale: f32) -> egui::FontId {
-    if scale == 1.0 {
-        font.clone()
-    } else {
-        egui::FontId::new(font.size * scale, font.family.clone())
     }
 }
 
@@ -815,72 +663,6 @@ pub fn parse_ansi<T>(bytes: &[u8], request: &PreviewRequest<T>) -> Result<Previe
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-    #[test]
-    fn larger_rows_are_drawn_larger_and_the_pane_holds_fewer() {
-        let ctx = Context::default();
-        let appearance = Appearance::default();
-        let row = |text: &str, scale: f32| -> Vec<PreviewCell> {
-            text.chars()
-                .map(|ch| PreviewCell {
-                    text: ch.into(),
-                    scale,
-                    ..Default::default()
-                })
-                .collect()
-        };
-        let grid = Preview::Grid {
-            columns: 2,
-            cells: [row("Hh", 2.0), row("ab", 1.0), row("cd", 1.0)].concat(),
-            figures: Vec::new(),
-            total_rows: 3,
-            lines: None,
-        };
-        let mut line = 0.0;
-        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            line = appearance.typography.preview_row_height(ui.ctx());
-            paint(ui, &grid, &appearance, 3);
-        });
-        frame.textures_delta.clear();
-        // (text, font size, left, top) of what was drawn, in order.
-        let drawn: Vec<(String, f32, f32, f32)> = frame
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.job.sections[0].format.font_id.size,
-                    text.pos.x,
-                    shape.clip_rect.top(),
-                )),
-                _ => None,
-            })
-            .collect();
-        let size = appearance.typography.normal.size;
-        let width = appearance.typography.cell_width;
-        // The heading takes two of the pane's three rows, so one row of text
-        // follows it and the last is not drawn.
-        let texts: Vec<&str> = drawn.iter().map(|d| d.0.as_str()).collect();
-        assert_eq!(texts, ["H", "h", "a", "b"]);
-        assert_eq!((drawn[0].1, drawn[2].1), (size * 2.0, size));
-        // Its cells are twice as wide, and the text starts two rows down.
-        assert!((drawn[1].2 - drawn[0].2 - 2.0 * width).abs() < 0.01);
-        assert!((drawn[3].2 - drawn[2].2 - width).abs() < 0.01);
-        assert!((drawn[2].3 - drawn[0].3 - 2.0 * line).abs() < 0.01);
-        let heading = RowSize {
-            scale: 2.0,
-            space: 1.0,
-        };
-        let spans = row_spans(&ctx, &appearance.typography, [heading, RowSize::TEXT]);
-        let span = |top, text, height| RowSpan { top, text, height };
-        assert_eq!(
-            spans,
-            [
-                span(0.0, 2.0 * line, 3.0 * line),
-                span(3.0 * line, line, line)
-            ]
-        );
-    }
     /// A row whose height is on no 32nd of a point, which is what egui rounds
     /// to: 29 pixels of a screen with one and a half to a point.
     #[test]
@@ -896,7 +678,6 @@ mod tests {
         let grid = Preview::Grid {
             columns: 1,
             cells: vec![cell; 60],
-            figures: Vec::new(),
             total_rows: 60,
             lines: None,
         };
@@ -922,10 +703,10 @@ mod tests {
             .filter(|shape| matches!(shape.shape, egui::Shape::Text(_)))
             .map(|shape| shape.clip_rect.top() - origin.y)
             .collect();
-        let spans = row_spans(&ctx, &appearance.typography, [RowSize::TEXT; 60]);
         assert_eq!(tops.len(), 60);
-        for (top, span) in tops.iter().zip(&spans) {
-            assert!((top - span.top).abs() < 0.01, "{top} is not {}", span.top);
+        for (y, top) in tops.iter().enumerate() {
+            let said = y as f32 * 29.0 / 1.5;
+            assert!((top - said).abs() < 0.01, "{top} is not {said}");
         }
     }
     #[test]
@@ -945,7 +726,6 @@ mod tests {
         let styled = Preview::Grid {
             columns: 16,
             cells: [row("visible red line"), row("hidden last line")].concat(),
-            figures: Vec::new(),
             total_rows: 2,
             lines: None,
         };
@@ -1001,7 +781,6 @@ mod tests {
             },
             columns: 40,
             rows: 12,
-            cell: egui::vec2(8.5, 20.0),
             scroll_offset: 0,
             foreground: Color32::WHITE,
             background: Color32::BLACK,
@@ -1089,7 +868,6 @@ mod retention_tests {
             },
             columns: 40,
             rows: 12,
-            cell: egui::vec2(8.5, 20.0),
             scroll_offset: index,
             foreground: Color32::WHITE,
             background: Color32::BLACK,
@@ -1159,7 +937,6 @@ mod text_tests {
             },
             columns: 40,
             rows: 3,
-            cell: egui::vec2(8.5, 20.0),
             scroll_offset,
             foreground: Color32::RED,
             background: Color32::BLACK,

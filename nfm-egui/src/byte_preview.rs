@@ -606,7 +606,6 @@ mod tests {
             },
             columns,
             rows,
-            cell: egui::vec2(8.5, 20.0),
             scroll_offset: offset,
             foreground: Color32::WHITE,
             background: Color32::BLACK,

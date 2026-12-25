@@ -5,10 +5,10 @@
 //! the cursor, a selection, matches and labels, is in its cells when the host
 //! is given it, and all else that shows is in its [`Mark`]s: nothing is drawn
 //! here beside it or over it.
-use crate::figure::{GridFigure, Look, Picture};
 use crate::preview::{Gutter, PreviewCell, PreviewImage};
 use egui::{Color32, Rect, Vec2, vec2};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -28,8 +28,7 @@ pub trait PagePainter {
 /// picture's preview has no cells, and the picture for a mark.
 ///
 /// From the bottom up: what is behind the cells, the marks, and what is in the
-/// cells. Rows are all of one height: a host does not draw larger ones larger,
-/// nor what a [`Foot`](crate::styled_document::Foot) has room for.
+/// cells.
 #[derive(Clone, Debug)]
 pub struct GridPage {
     /// What it is drawn in, in pixels: as wide as its pane, which is mostly
@@ -71,6 +70,55 @@ pub enum Paint {
     Picture(Arc<Picture>),
 }
 
+/// The pixels of a picture. They never change.
+pub struct Picture {
+    id: u64,
+    size: [usize; 2],
+    rgba: Vec<u8>,
+    refused: OnceLock<String>,
+}
+impl Picture {
+    /// `rgba` is red, green, blue and alpha of each of the pixels, `size` across
+    /// and down, the colors not multiplied by the alpha.
+    pub fn new(size: [usize; 2], rgba: Vec<u8>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(rgba.len(), size[0] * size[1] * 4, "four bytes a pixel");
+        Arc::new(Self { id, size, rgba, refused: OnceLock::new() })
+    }
+    /// A number that no other picture of this process has, from 1 up.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    /// Its pixels across and down.
+    pub fn size(&self) -> [usize; 2] {
+        self.size
+    }
+    /// Its pixels, as [`Self::new`] is given them.
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+    /// Say that a host that draws pages cannot show it, and why. Pages from
+    /// then on have that in its place, and not the picture.
+    pub fn refuse(&self, why: impl Into<String>) {
+        let _ = self.refused.set(why.into());
+    }
+    /// What [`Self::refuse`] was first told.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.get().map(String::as_str)
+    }
+}
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}, {:?})", self.id, self.size)
+    }
+}
+
 impl Default for GridPage {
     fn default() -> Self {
         Self {
@@ -87,13 +135,6 @@ impl Default for GridPage {
     }
 }
 impl GridPage {
-    /// The rows there are cells for.
-    fn lines(&self) -> impl Iterator<Item = (usize, &[PreviewCell])> {
-        self.cells
-            .chunks(self.columns.max(1))
-            .take(self.rows)
-            .enumerate()
-    }
     /// Put the numbers of `gutter` in columns before the text.
     pub(crate) fn number(&mut self, gutter: &Gutter, palette: &crate::Palette) {
         let columns = self.columns.max(1);
@@ -138,152 +179,65 @@ impl GridPage {
         let text = self.cells.chunks(self.columns.max(1));
         text.flat_map(|row| row.iter().skip(self.leading).cloned()).collect()
     }
-    /// Say `text` in `rows` rows and `columns` columns from the place `from` of
-    /// the text, for a figure that has no picture, in cells that show nothing.
-    fn say(&mut self, from: [isize; 2], [columns, rows]: [usize; 2], text: &str, color: Color32) {
+    /// Say `text` in its cells, in place of what they have.
+    fn say(&mut self, text: &str, color: Color32) {
+        let cell = PreviewCell {
+            text: " ".into(),
+            foreground: color,
+            background: self.background,
+            ..Default::default()
+        };
+        self.cells = vec![cell; self.columns * self.rows];
         let (mut x, mut y) = (0, 0);
-        for (i, line) in text.lines().enumerate() {
-            if i > 0 {
+        for word in text.split_inclusive(char::is_whitespace) {
+            if x > 0 && x + word.trim_end().width() > self.columns {
                 (x, y) = (0, y + 1);
             }
-            for word in line.split_inclusive(' ') {
-                if x > 0 && x + word.trim_end().width() > columns {
+            for grapheme in word.trim_end().graphemes(true) {
+                let width = grapheme.width().max(1);
+                if x > 0 && x + width > self.columns {
                     (x, y) = (0, y + 1);
                 }
-                for grapheme in word.graphemes(true) {
-                    let width = grapheme.width().max(1);
-                    if x > 0 && x + width > columns {
-                        (x, y) = (0, y + 1);
-                    }
-                    if y >= rows {
-                        return;
-                    }
-                    let place = |x: usize| {
-                        let column = usize::try_from(from[0] + x as isize).ok()? + self.leading;
-                        let row = usize::try_from(from[1] + y as isize).ok()?;
-                        let at = row * self.columns + column;
-                        let free = |cell: &PreviewCell| cell.invisible || cell.text.trim().is_empty();
-                        let within = column < self.columns && self.cells.get(at).is_some_and(free);
-                        within.then_some(at)
-                    };
-                    let places: Option<Vec<usize>> = (x..x + width).map(place).collect();
-                    for (i, at) in places.into_iter().flatten().enumerate() {
-                        self.cells[at] = PreviewCell {
-                            text: if i == 0 { grapheme.into() } else { String::new() },
-                            foreground: color,
-                            background: self.cells[at].background,
-                            scale: self.cells[at].scale,
-                            foot: self.cells[at].foot,
-                            ..Default::default()
-                        };
-                    }
-                    x += width;
+                if y >= self.rows {
+                    return;
                 }
+                for (i, cell) in self.cells[y * self.columns + x..].iter_mut().take(width).enumerate() {
+                    cell.text = if i == 0 { grapheme.into() } else { String::new() };
+                }
+                x += width;
             }
+            x += 1;
         }
     }
-    /// Work out the marks. `fills` and `figures` are placed from the top left
-    /// of the text. A figure with no picture says so in its cells, in `muted`.
-    fn mark(
-        &mut self,
-        ctx: &egui::Context,
-        figures: &[GridFigure],
-        fills: &[(Rect, Color32)],
-        muted: Color32,
-    ) {
-        let scale = ctx.pixels_per_point();
-        let [width, height] = [self.cell.x, self.cell.y].map(|side| (side * scale).round() as i32);
-        let left = self.leading as i32 * width;
-        let right = self.columns as i32 * width;
+    /// Work out the marks. `fills` are placed from the top left of the text.
+    fn mark(&mut self, scale: f32, fills: &[(Rect, Color32)]) {
         let pixel = |points: f32| (points * scale).round() as i32;
-        let mut marks = Vec::new();
-        // From one corner to the other.
-        let mut add = |[left, top]: [i32; 2], [right, bottom]: [i32; 2], paint: Paint| {
-            if right > left && bottom > top {
-                let size = [(right - left) as u32, (bottom - top) as u32];
-                marks.push(Mark { at: [left, top], size, paint });
-            }
-        };
+        let left = self.leading as i32 * pixel(self.cell.x);
         // The cells have it behind them as far as there are any.
-        for (rect, color) in fills {
-            let from = [(left + pixel(rect.left())).max(right), pixel(rect.top())];
-            let to = [left + pixel(rect.right()), pixel(rect.bottom())];
-            add(from, to, Paint::Color(self.background.blend(*color)));
-        }
-        let places = figures.iter().map(|figure| {
-            let target = figure.place(self.cell, scale);
-            let [x, y] = [left + pixel(target.left()), pixel(target.top())];
-            (figure, target.size(), [x, y], [x + pixel(target.width()), y + pixel(target.height())])
+        let right = self.columns as i32 * pixel(self.cell.x);
+        let marks = fills.iter().filter_map(|(rect, color)| {
+            let at = [(left + pixel(rect.left())).max(right), pixel(rect.top())];
+            let size = [left + pixel(rect.right()) - at[0], pixel(rect.bottom()) - at[1]];
+            let paint = Paint::Color(self.background.blend(*color));
+            let shown = size[0] > 0 && size[1] > 0;
+            shown.then(|| Mark { at, size: size.map(|side| side as u32), paint })
         });
-        let places: Vec<_> = places.collect();
-        for (figure, size, from, to) in &places {
-            let why = match figure.figure.look(ctx, *size) {
-                Look::Ready(picture) => match picture.refused() {
-                    None => {
-                        add(*from, *to, Paint::Picture(picture));
-                        None
-                    }
-                    Some(why) => Some(why.to_owned()),
-                },
-                // It is there in a moment: say nothing for so short a time.
-                Look::Waiting => None,
-                Look::Failed(why) => Some(why),
-            };
-            let Some(why) = why else { continue };
-            let text = match figure.figure.description() {
-                "" => why,
-                description if figure.rows == 1 => format!("{description}: {why}"),
-                description => format!("{description}\n{why}"),
-            };
-            let (from, room) = ([figure.column, figure.row], [figure.columns, figure.rows]);
-            self.say(from, room, &text, muted);
-        }
-        // The line under a heading is along the bottom of its text.
-        let line = pixel(1.0).max(1);
-        for (y, row) in self.lines() {
-            if let Some(color) = row.get(self.leading).and_then(|cell| cell.foot.line) {
-                let bottom = (y as i32 + 1) * height;
-                add([left, bottom - line], [right, bottom], Paint::Color(color));
-            }
-        }
-        for (figure, _, from, to) in &places {
-            if let Some(tint) = figure.tint {
-                add(*from, *to, Paint::Color(tint.gamma_multiply(0.4)));
-            }
-        }
-        for (figure, _, [left, top], [right, bottom]) in &places {
-            let (left, top, right, bottom) = (*left, *top, *right, *bottom);
-            let Some(color) = figure.outline.map(Paint::Color) else { continue };
-            let wide = pixel(1.5).max(1);
-            let inner = [top + wide, bottom - wide];
-            add([left, top], [right, inner[0]], color.clone());
-            add([left, inner[1]], [right, bottom], color.clone());
-            add([left, inner[0]], [left + wide, inner[1]], color.clone());
-            add([right - wide, inner[0]], [right, inner[1]], color);
-        }
-        // A page that was moved sideways has figures that begin left of it.
-        if left > 0 && places.iter().any(|(_, _, from, _)| from[0] < left) {
-            add([0, 0], [left, self.rows as i32 * height], Paint::Color(self.background));
-        }
-        self.marks = marks;
+        self.marks = marks.collect();
     }
 }
 
-/// Have `painter` draw `page` where `ui` is, with `figures` and with `fills`
-/// behind its cells, both placed from the top left of its text. It takes the
-/// room it takes when it is drawn without a host. The cells of the text are
-/// given back, with what is said in them of its figures, and with nothing drawn
-/// and no room taken, if the host leaves it.
+/// Have `painter` draw `page` where `ui` is, with `fills` behind its cells,
+/// placed from the top left of its text. It takes the room it takes when it is
+/// drawn without a host. The cells of the text are given back, with nothing
+/// drawn and no room taken, if the host leaves it.
 pub(crate) fn paint(
     ui: &mut egui::Ui,
     painter: &dyn PagePainter,
     mut page: GridPage,
-    figures: &[GridFigure],
     fills: &[(Rect, Color32)],
-    muted: Color32,
 ) -> Result<(), Vec<PreviewCell>> {
     let place = Place::of(ui, &mut page);
-    page.mark(ui.ctx(), figures, fills, muted);
+    page.mark(ui.ctx().pixels_per_point(), fills);
     let page = Arc::new(page);
     if place.paint(ui, painter, &page) {
         return Ok(());
@@ -307,9 +261,7 @@ pub(crate) fn paint_picture(
     page.columns = ((across / cell) as usize).max(1);
     let place = Place::of(ui, &mut page);
     if let Some(why) = image.picture().refused() {
-        page.cells = vec![PreviewCell { background: page.background, ..Default::default() }; page.columns * page.rows];
-        let room = [page.columns, page.rows];
-        page.say([0, 0], room, why, muted);
+        page.say(why, muted);
     } else {
         let room = page.size.map(|side| side as f32);
         let size = image.size_within(Vec2::from(room) / scale) * scale;
@@ -355,7 +307,7 @@ impl Place {
         };
         let rows = match page.cells.is_empty() {
             true => page.rows,
-            false => page.lines().count(),
+            false => page.cells.chunks(page.columns.max(1)).take(page.rows).count(),
         };
         for _ in 0..rows {
             ui.allocate_exact_size(vec2(self.text, page.cell.y), egui::Sense::hover());
@@ -370,20 +322,14 @@ impl Place {
 mod tests {
     use super::*;
     use crate::{Appearance, preview};
-    use crate::figure::{Drawing, Figure};
     use crate::preview::Preview;
     use crate::preview_copy::GutterNumber;
-    use crate::styled_document::Foot;
     use egui::{Context, Shape, pos2};
     use std::borrow::Cow;
     use std::cell::RefCell;
-    use std::time::{Duration, Instant};
 
     const GRID: Color32 = Color32::from_rgb(1, 2, 3);
     const FILL: Color32 = Color32::from_rgb(4, 5, 6);
-    const LINE: Color32 = Color32::from_rgb(7, 8, 9);
-    const TINT: Color32 = Color32::from_rgb(200, 0, 0);
-    const OUTLINE: Color32 = Color32::from_rgb(10, 11, 12);
     /// As wide and as tall as a cell is in these tests.
     const CELL: Vec2 = vec2(10.0, 20.0);
 
@@ -401,81 +347,30 @@ mod tests {
         }
     }
 
-    struct Blank;
-    impl Drawing for Blank {
-        fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
-            Ok(vec![200; size[0] * size[1] * 4])
-        }
-    }
-    struct Broken;
-    impl Drawing for Broken {
-        fn draw(&self, _: [usize; 2]) -> Result<Vec<u8>, String> {
-            Err("no such thing".into())
-        }
-    }
-    /// Eight cells by three rows: a heading, and a figure from the third
-    /// column of the second row to the end, under which is `text`, a cell from
-    /// each bar to the next.
+    /// Eight cells by three rows: a letter, and in the second row `text`.
     fn page(text: &str) -> Preview {
-        let mut cells = vec![
-            PreviewCell {
-                text: " ".into(),
-                ..Default::default()
-            };
-            24
-        ];
-        cells[0].text = "H".into();
-        for cell in &mut cells[..8] {
-            cell.foot = Foot {
-                line: Some(LINE),
-                space: 0.0,
-            };
-        }
-        for (cell, text) in cells[8 + 3..].iter_mut().zip(text.split('|')) {
-            (cell.text, cell.invisible) = (text.into(), true);
-        }
-        let figure = GridFigure {
-            figure: Figure::new(vec2(60.0, 40.0), "", "", Blank),
-            row: 1,
-            rows: 2,
-            column: 2,
-            columns: 6,
-            tint: Some(TINT),
-            outline: None,
+        let cell = PreviewCell {
+            text: " ".into(),
+            ..Default::default()
         };
-        let figures = vec![figure];
+        let mut cells = vec![cell; 24];
+        cells[0].text = "H".into();
+        for (cell, letter) in cells[8 + 3..].iter_mut().zip(text.chars()) {
+            cell.text = letter.into();
+        }
         Preview::Grid {
             columns: 8,
             cells,
-            figures,
             total_rows: 3,
             lines: None,
         }
     }
-    /// The figure of `page`.
-    fn figure(page: &mut Preview) -> &mut GridFigure {
-        let Preview::Grid { figures, .. } = page else {
-            unreachable!()
-        };
-        &mut figures[0]
-    }
-    /// What a host is asked for `page` once its figure is drawn, or is known
-    /// not to be.
+    /// What a host is asked for `page`.
     fn asked(gutter: Option<Gutter>, page: &Preview, scale: f32) -> Arc<GridPage> {
-        let end = Instant::now() + Duration::from_secs(10);
-        loop {
-            let painter = Fake::default();
-            draw_beside(gutter.clone(), page, pos2(50.0, 0.0), scale, Some(&painter));
-            let (_, asked) = painter.asked.borrow().last().unwrap().clone();
-            let Preview::Grid { figures, .. } = page else {
-                unreachable!()
-            };
-            if figures.iter().all(|figure| figure.figure.is_settled()) {
-                return asked;
-            }
-            assert!(Instant::now() < end);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let painter = Fake::default();
+        draw_beside(gutter, page, pos2(50.0, 0.0), scale, Some(&painter));
+        let (_, asked) = painter.asked.borrow().last().unwrap().clone();
+        asked
     }
     /// What each mark is, and its left, top, width and height.
     fn marks(page: &GridPage) -> Vec<(&'static str, [i32; 4])> {
@@ -483,10 +378,6 @@ mod tests {
             let what = match &mark.paint {
                 Paint::Picture(_) => "picture",
                 Paint::Color(FILL) => "fill",
-                Paint::Color(LINE) => "line",
-                Paint::Color(OUTLINE) => "outline",
-                Paint::Color(color) if *color == TINT.gamma_multiply(0.4) => "tint",
-                Paint::Color(color) if *color == page.background => "blank",
                 Paint::Color(_) => "other",
             };
             let [width, height] = mark.size.map(|side| side as i32);
@@ -497,8 +388,7 @@ mod tests {
     /// The rows of the text, without the blanks after them.
     fn rows(page: &GridPage) -> Vec<String> {
         let text = |row: &[PreviewCell]| -> String {
-            let seen = |cell: &PreviewCell| if cell.invisible { " ".into() } else { cell.text.clone() };
-            row[page.leading..].iter().map(seen).collect()
+            row[page.leading..].iter().map(|cell| cell.text.as_str()).collect()
         };
         page.cells.chunks(page.columns).map(|row| text(row).trim_end().to_owned()).collect()
     }
@@ -563,10 +453,9 @@ mod tests {
     }
 
     #[test]
-    fn a_host_draws_all_of_a_page_in_its_order() {
+    fn a_host_draws_all_of_a_page() {
         let painter = Fake::default();
-        let mut page = page("a|b");
-        figure(&mut page).outline = Some(OUTLINE);
+        let page = page("ab");
         let (shapes, _) = draw(&page, pos2(0.0, 0.0), 1.0, Some(&painter));
         // As wide as the pane, and nothing else is drawn.
         assert_eq!(seen(&shapes), [("grid", rect(0.0, 0.0, 100.0, 60.0))]);
@@ -578,29 +467,15 @@ mod tests {
             (page.background, page.foreground),
             (palette.background, palette.text)
         );
-        assert_eq!(
-            marks(&page),
-            [
-                // The rest of it is behind the cells.
-                ("fill", [80, 20, 20, 20]),
-                ("picture", [20, 20, 60, 40]),
-                ("line", [0, 19, 80, 1]),
-                ("tint", [20, 20, 60, 40]),
-                ("outline", [20, 20, 60, 2]),
-                ("outline", [20, 58, 60, 2]),
-                ("outline", [20, 22, 2, 36]),
-                ("outline", [78, 22, 2, 36]),
-            ]
-        );
+        // The rest of it is behind the cells.
+        assert_eq!(marks(&page), [("fill", [80, 20, 20, 20])]);
     }
 
     #[test]
     fn marks_are_on_the_pixels_of_the_cells_at_any_scale() {
         // The cells are 10 by 20 pixels at each of them.
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let mut page = page("a");
-            // As wide in pixels as six cells, and as tall as two rows.
-            figure(&mut page).figure = Figure::new(vec2(60.0, 40.0) / scale, "", "", Blank);
+            let page = page("a");
             let painter = Fake::default();
             let ctx = Context::default();
             ctx.set_pixels_per_point(scale);
@@ -611,69 +486,17 @@ mod tests {
                 let mut frame = ctx.run_ui(Default::default(), |ui| {
                     let room = Rect::from_min_size(pos2(8.0, 4.0), vec2(107.0, 200.0) / scale);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                        preview::paint_page(ui, Cow::Borrowed(&page), Vec::new(), &appearance, 3, None, Some(&painter));
+                        let row = pos2(0.0, 20.0 / scale);
+                        let fills = vec![(Rect::from_min_size(row, vec2(107.0, 20.0) / scale), FILL)];
+                        preview::paint_page(ui, Cow::Borrowed(&page), fills, &appearance, 3, None, Some(&painter));
                     });
                 });
                 frame.textures_delta.clear();
             }
             let (_, page) = painter.asked.borrow().last().unwrap().clone();
             assert_eq!(page.size, [107, 60], "{scale}");
-            let line = scale.round() as i32;
-            let mut marks = marks(&page);
-            marks.retain(|(what, _)| *what != "picture");
-            assert_eq!(
-                marks,
-                [
-                    ("line", [0, 20 - line, 80, line]),
-                    ("tint", [20, 20, 60, 40]),
-                ],
-                "{scale}"
-            );
+            assert_eq!(marks(&page), [("fill", [80, 20, 27, 20])], "{scale}");
         }
-    }
-
-    #[test]
-    fn a_figure_with_no_picture_says_why_in_its_rows() {
-        let muted = Appearance::default().palette.muted;
-        let broken = |description: &str| Figure::new(vec2(60.0, 40.0), description, "", Broken);
-        let mut page = page(" ");
-        figure(&mut page).figure = broken("map");
-        let said = asked(None, &page, 1.0);
-        // As many cells as it has room in, and rows.
-        assert_eq!(rows(&said), ["H", "  map", "  no"]);
-        assert_eq!(said.cells[8 + 2].foreground, muted);
-        // Its marks stay, and none is behind the text.
-        let kinds: Vec<_> = marks(&said).into_iter().map(|(what, _)| what).collect();
-        assert_eq!(kinds, ["fill", "line", "tint"]);
-
-        figure(&mut page).figure = broken("");
-        assert_eq!(rows(&asked(None, &page, 1.0)), ["H", "  no", "  such"]);
-        // A word that is longer than a row is cut, and so is what has no row.
-        figure(&mut page).figure = broken("abcdefgh 猫");
-        assert_eq!(rows(&asked(None, &page, 1.0)), ["H", "  abcdef", "  gh 猫"]);
-        // Partly above the page and left of it.
-        figure(&mut page).figure = broken("one two");
-        (figure(&mut page).row, figure(&mut page).column) = (0, -2);
-        assert_eq!(rows(&asked(None, &page, 1.0)), ["H", "o", ""]);
-        figure(&mut page).rows = 1;
-        (figure(&mut page).row, figure(&mut page).columns) = (2, 30);
-        assert_eq!(rows(&asked(Some(gutter(4)), &page, 1.0)), ["H", "", "e two: n"]);
-    }
-
-    #[test]
-    fn a_picture_the_host_refuses_is_said_and_not_shown() {
-        let page = page(" ");
-        let shown = asked(None, &page, 1.0);
-        let picture = shown.marks.iter().find_map(|mark| match &mark.paint {
-            Paint::Picture(picture) => Some(picture.clone()),
-            Paint::Color(_) => None,
-        });
-        picture.unwrap().refuse("too much");
-        let without = asked(None, &page, 1.0);
-        assert!(!marks(&without).iter().any(|(what, _)| *what == "picture"));
-        assert_eq!(rows(&without), ["H", "  too", "  much"]);
-        // At another size it is another picture.
-        assert!(marks(&asked(None, &page, 2.0)).iter().any(|(what, _)| *what == "picture"));
     }
 
     /// A picture's preview is a page that has only that, as large and in the
@@ -729,6 +552,22 @@ mod tests {
         draw(&page, pos2(50.0, 0.0), 1.0, Some(&host));
         let (_, asked) = host.asked.borrow().last().unwrap().clone();
         assert_eq!((rows(&asked)[0].as_str(), asked.marks.len()), ("too much", 0));
+        assert_eq!(asked.cells[0].foreground, Appearance::default().palette.muted);
+    }
+
+    #[test]
+    fn what_is_said_is_in_as_many_rows_as_there_are() {
+        let said = |text: &str| {
+            let mut page = GridPage { columns: 6, rows: 2, ..Default::default() };
+            page.say(text, FILL);
+            assert_eq!(page.cells.len(), 12);
+            rows(&page)
+        };
+        assert_eq!(said("no such thing"), ["no", "such"]);
+        assert_eq!(said("no\nway"), ["no way", ""]);
+        // A word that is longer than a row is cut, and so is what has no row.
+        assert_eq!(said("abcdefgh 猫"), ["abcdef", "gh 猫"]);
+        assert_eq!(said("a 猫猫猫"), ["a", "猫猫猫"]);
     }
 
     #[test]
@@ -756,50 +595,14 @@ mod tests {
             leaves: true,
             ..Default::default()
         };
-        let left = draw(&page("a|b"), pos2(3.0, 4.0), 1.0, Some(&painter));
+        let left = draw(&page("ab"), pos2(3.0, 4.0), 1.0, Some(&painter));
         assert!(!painter.asked.borrow().is_empty());
-        assert_eq!(left, draw(&page("a|b"), pos2(3.0, 4.0), 1.0, None));
+        assert_eq!(left, draw(&page("ab"), pos2(3.0, 4.0), 1.0, None));
         assert!(
             left.0
                 .iter()
                 .any(|(_, shape)| matches!(shape, Shape::Text(_)))
         );
-    }
-
-    /// Figures are the host's to draw. In a page that is not drawn by one their
-    /// rows have their descriptions, and no line is under a heading.
-    #[test]
-    fn a_figure_is_its_description_where_no_host_draws_it() {
-        let mut page = page("m|a|p");
-        let Preview::Grid { cells, .. } = &mut page else {
-            unreachable!()
-        };
-        // Hidden text that is no figure's stays so.
-        (cells[1].text, cells[1].invisible) = ("x".into(), true);
-        let leaves = Fake { leaves: true, ..Default::default() };
-        for painter in [None, Some(&leaves)] {
-            let (shapes, _) = draw(&page, pos2(0.0, 0.0), 1.0, painter);
-            let mut texts = String::new();
-            for (_, shape) in &shapes {
-                match shape {
-                    Shape::Text(text) => texts += text.galley.text(),
-                    Shape::Rect(_) => {}
-                    other => panic!("{other:?}"),
-                }
-            }
-            assert_eq!(texts.split_whitespace().collect::<String>(), "Hmap");
-        }
-        // Without a host it is not even asked for.
-        let Preview::Grid { figures, .. } = &page else {
-            unreachable!()
-        };
-        assert!(figures[0].figure.was_asked_for());
-        let other = self::page(" ");
-        draw(&other, pos2(0.0, 0.0), 1.0, None);
-        let Preview::Grid { figures, .. } = &other else {
-            unreachable!()
-        };
-        assert!(!figures[0].figure.was_asked_for());
     }
 
     /// Numbers for the first and the last of three rows, in `columns` cells.
@@ -815,7 +618,7 @@ mod tests {
     fn a_host_draws_line_numbers_in_cells_before_the_text() {
         let painter = Fake::default();
         let at = pos2(50.0, 0.0);
-        let page = page("a|b");
+        let page = page("ab");
         let (shapes, next) = draw_beside(Some(gutter(4)), &page, at, 1.0, Some(&painter));
         assert_eq!(seen(&shapes), [("grid", rect(10.0, 0.0, 140.0, 60.0))]);
         assert_eq!(next, draw(&page, at, 1.0, None).1);
@@ -848,20 +651,6 @@ mod tests {
             _ => None,
         });
         assert_eq!(numbers.collect::<Vec<_>>(), ["9", "10"]);
-    }
-
-    /// A page that is moved sideways has its figures begin before its text.
-    #[test]
-    fn a_figure_is_not_seen_behind_line_numbers() {
-        let mut page = page("a");
-        figure(&mut page).column = -1;
-        let marks = marks(&asked(Some(gutter(4)), &page, 1.0));
-        assert!(marks.contains(&("picture", [30, 20, 60, 40])));
-        assert_eq!(marks.last(), Some(&("blank", [0, 0, 40, 60])));
-        // Without numbers there is nothing to keep free.
-        figure(&mut page).figure = Figure::new(vec2(60.0, 40.0), "", "", Blank);
-        let marks = self::marks(&asked(None, &page, 1.0));
-        assert!(!marks.iter().any(|(what, _)| *what == "blank"));
     }
 
     #[test]

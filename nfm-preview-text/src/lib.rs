@@ -271,7 +271,6 @@ impl TextDocument {
         Preview::Grid {
             columns,
             cells,
-            figures: Vec::new(),
             total_rows: self.rows.len(),
             lines: Some(GridLines {
                 starts,
@@ -794,7 +793,6 @@ mod tests {
             initial_page: true,
             columns: 10,
             rows: 8,
-            cell: nfm_egui::egui::vec2(8.5, 20.0),
             scroll_offset: 0,
             foreground: Color32::WHITE,
             background: Color32::BLACK,

@@ -747,9 +747,7 @@ pub struct Picker<S: ItemsSource + Send + Sync + 'static> {
     focus_query: bool,
     closed: bool,
     preview: Option<PreviewWorker<S::Item>>,
-    preview_key: Option<(u64, usize, u16, u16, usize, u32, u32, [u32; 2])>,
-    /// How tall a row of the preview was when the picker was last shown.
-    preview_row_height: f32,
+    preview_key: Option<(u64, usize, u16, u16, usize, u32, u32)>,
     page_painter: Option<Rc<dyn PagePainter>>,
     scroll_offset: usize,
     error: Option<String>,
@@ -863,7 +861,6 @@ where
             closed: false,
             preview: None,
             preview_key: None,
-            preview_row_height: crate::styled_document::USUAL_CELL.y,
             page_painter: None,
             scroll_offset: 0,
             error: None,
@@ -1009,7 +1006,7 @@ where
         ctx.request_repaint();
     }
     /// Have the host draw the cells of previews, or no longer. The painter is
-    /// this picker's alone. Previews that are pictures stay as they are.
+    /// this picker's alone.
     pub fn set_page_painter(&mut self, painter: Option<Rc<dyn PagePainter>>) {
         self.page_painter = painter;
     }
@@ -2236,8 +2233,6 @@ where
         let width = width - self.preview_gutter_columns() as f32 * cell_width;
         let columns = appearance.typography.page_columns(width) as u16;
         let rows = self.visible_preview_rows.clamp(1, u16::MAX as usize) as u16;
-        let cell = egui::vec2(cell_width, self.preview_row_height);
-        let cell_bits = [cell.x.to_bits(), cell.y.to_bits()];
         if self.preview_viewport.is_some() {
             // Passive previews also cache a copy viewport for scrolling. That
             // cache must not suppress width-aware provider requests on resize.
@@ -2245,7 +2240,7 @@ where
                 || self.preview.is_none()
                 || self
                     .preview_key
-                    .is_some_and(|key| key.2 == columns && key.3 == rows && key.7 == cell_bits)
+                    .is_some_and(|key| key.2 == columns && key.3 == rows)
             {
                 return;
             }
@@ -2286,7 +2281,6 @@ where
             self.scroll_offset,
             u32::from_le_bytes(foreground.to_array()),
             u32::from_le_bytes(background.to_array()),
-            cell_bits,
         );
         if self.preview_key != Some(key) {
             self.preview_key = Some(key);
@@ -2296,7 +2290,6 @@ where
                 selection,
                 columns,
                 rows,
-                cell,
                 scroll_offset: self.scroll_offset,
                 foreground,
                 background,
@@ -3085,7 +3078,6 @@ where
             displayed.snapshot.header(&self.query, rows.iter().copied()).unwrap_or_default()
         });
         let preview_row_height = appearance.typography.page_row(ctx);
-        self.preview_row_height = preview_row_height;
         let remaining = (available
             - row_height
             - self.visible_result_rows as f32 * result_height
@@ -5331,10 +5323,9 @@ mod query_parity_tests {
         assert!(!picker.is_closed());
     }
 
-    /// A preview is laid out for the cells it is drawn in, and again when
-    /// they change; the host is given its page, focused or not.
+    /// The host is given a preview's page, focused or not.
     #[test]
-    fn a_preview_is_laid_out_for_its_cells_and_painted_by_the_host() {
+    fn a_preview_is_painted_by_the_host() {
         #[derive(Default)]
         struct Host(std::cell::RefCell<Vec<Arc<crate::GridPage>>>);
         impl PagePainter for Host {
@@ -5346,11 +5337,7 @@ mod query_parity_tests {
         let (ctx, mut picker) = make();
         wait(&mut picker);
         picker.config.preview_visible = true;
-        let cells = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let asked = cells.clone();
-        let provider = move |request: PreviewRequest<nfm_picker_sources::structured::StructuredPickerItem>,
-                             _: crate::Cancellation| {
-            asked.lock().unwrap().push(request.cell);
+        let provider = |_: PreviewRequest<nfm_picker_sources::structured::StructuredPickerItem>, _: crate::Cancellation| {
             Ok(Preview::Text("one §".into()))
         };
         picker.set_preview_provider(&ctx, Arc::new(provider));
@@ -5369,14 +5356,13 @@ mod query_parity_tests {
             frame.drop_without_applying_deltas();
             text
         };
-        for height in [20.0, 17.0, 17.0] {
+        for height in [20.0, 17.0] {
             appearance.typography.page_row_height = Some(height);
             show(&mut picker, &appearance);
             load_preview(&mut picker);
             assert!(!show(&mut picker, &appearance));
             assert_eq!(host.0.borrow().last().unwrap().cell, egui::vec2(8.5, height));
         }
-        assert_eq!(*cells.lock().unwrap(), [egui::vec2(8.5, 20.0), egui::vec2(8.5, 17.0)]);
         assert!(picker.focus_preview(&ctx));
         let asked = host.0.borrow().len();
         assert!(!show(&mut picker, &appearance));

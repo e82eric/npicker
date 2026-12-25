@@ -56,43 +56,6 @@ physical rows. Hosts must supply correct wrap information to obtain this behavio
 The cursor scroll margin defaults to two rows above and below, reduced for
 short viewports. A margin of zero disables it. `zz` centers the cursor.
 
-### Rows of different sizes
-
-A document can draw some rows larger than the text, as markdown headings are:
-`CopyDocument::row_scale` says how large, and `scaled` that any are. A row at
-2 is twice as tall, its cells are twice as wide, and it holds half as many of
-them. Its characters still take one column each, so the cursor, selections,
-search matches and copied text work as on any row. What differs:
-
-- The viewport holds fewer rows where larger ones are in view. Paging, `H`,
-  `M`, `L` and the scroll margin count the rows in view, and the cursor's row
-  is always shown whole.
-- `zz` centers by rows, so it is off-center beside larger rows.
-- `j` and `k` keep the column, not the place on screen: column 10 of a row at
-  2 is twice as far from the left as column 10 of the text. A rectangular
-  selection takes the same columns of each row, so it copies a rectangle of
-  characters but does not look like one across rows of different sizes.
-
-The engine itself counts rows and columns only; `PreviewCopyMode` does the
-arithmetic of heights for the picker's preview and the output page.
-
-### Figures
-
-A line of a styled document can be a figure (`DocumentBuilder::push_figure`):
-a picture that takes as many rows of text as it is tall. A host that paints pages
-draws it; without one its rows have its description. Its rows are rows like any
-other, so a page scrolls through a figure a row at a time and can start or end in
-one. What differs:
-
-- `j` and `k` move through it row by row, though they pass a line of text
-  that wraps in one step (`CopyDocument::step_row`), and the whole figure is
-  outlined while the cursor is in it.
-- It is one logical line: `yy`, `V` and the line numbers take it as one.
-- Copying any part of it copies its source, once, whole. A rectangular
-  selection copies only what text there is.
-- Its description is its text, which is not seen, so a search finds it. Quick
-  Select has no labels on its rows (`CopyDocument::on_figure`).
-
 ### Rows that hang under their line
 
 A styled document's line can ask to break between words and to start its

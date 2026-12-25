@@ -19,17 +19,6 @@ pub struct DocumentRow {
 pub trait CopyDocument: Send + Sync + 'static {
     fn metadata(&self) -> Result<DocumentMetadata, String>;
     fn text_row(&self, row: u64) -> Result<Option<DocumentRow>, String>;
-    /// `text_row` as `j` and `k` go by it: they move by lines, and so past
-    /// every row of one that wraps. A row that says here that it does not
-    /// wrap is a step of its own, as each row of a figure is.
-    fn step_row(&self, row: u64) -> Result<Option<DocumentRow>, String> {
-        self.text_row(row)
-    }
-    /// Whether `row` is a figure's. Its text is the figure's description, which
-    /// is not seen, so quick select has no labels there.
-    fn on_figure(&self, _row: u64) -> bool {
-        false
-    }
     fn resolve_cell(&self, cell: CellPosition, snap_right: bool) -> Result<CellPosition, String>;
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String>;
     /// Return physical cells at precisely first_row (no centering/reflow).
@@ -50,26 +39,6 @@ pub trait CopyDocument: Send + Sync + 'static {
     /// Whether copy-mode search may read the whole document on the UI thread,
     /// giving results in the same frame. Only small in-memory documents should.
     fn search_synchronously(&self) -> bool {
-        false
-    }
-    /// How large `row` is drawn, as a multiple of the text size: a row at 2
-    /// is twice as tall, its cells twice as wide, and it holds half as many
-    /// of them. Rows are text-sized unless a document says otherwise.
-    fn row_scale(&self, _row: u64) -> f32 {
-        1.0
-    }
-    /// The room under `row`'s text, which is part of the row, as a multiple of
-    /// a text row's height.
-    fn row_space(&self, _row: u64) -> f32 {
-        0.0
-    }
-    /// How tall `row` is, as a multiple of a text row's height.
-    fn row_height(&self, row: u64) -> f32 {
-        self.row_scale(row).max(1.0) + self.row_space(row).max(0.0)
-    }
-    /// Whether any row is taller than a row of text. A document whose
-    /// `row_height` is not always 1 must say so: only then is it asked.
-    fn scaled(&self) -> bool {
         false
     }
 }

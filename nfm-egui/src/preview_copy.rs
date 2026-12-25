@@ -606,120 +606,6 @@ mod yank_paint_tests {
         assert_eq!(labels(&copy), rows(&[(4, "a"), (6, "s")]));
     }
 
-    /// "one two", a figure of five rows with a bar before it, and six rows of
-    /// a word, in a viewport `rows` rows tall from `top`.
-    fn with_figure(top: usize, rows: usize) -> PreviewCopyMode {
-        struct Blank;
-        impl crate::figure::Drawing for Blank {
-            fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
-                Ok(vec![200; size[0] * size[1] * 4])
-            }
-        }
-        let columns = |text: &str| (0..text.len() as u32).collect::<Vec<_>>();
-        let mut builder = crate::styled_document::DocumentBuilder::default();
-        builder.push_row("one two", &columns("one two"), false, &[]).unwrap();
-        let format = crate::styled_document::LineFormat {
-            word_wrap: true,
-            hang: vec![("| ".into(), Default::default())],
-            ..Default::default()
-        };
-        // Its description wraps, and so has words in two of its rows.
-        let text = "| a map of the words";
-        let figure = crate::figure::Figure::new(egui::vec2(100.0, 90.0), &text[2..], "<svg/>\n", Blank);
-        builder.push_figure(text, &columns(text), &[], &format, figure).unwrap();
-        for row in 6..12 {
-            let text = format!("word{row}");
-            builder.push_row(&text, &columns(&text), false, &[]).unwrap();
-        }
-        let layout = builder
-            .finish()
-            .layout_for(14, egui::vec2(10.0, 20.0), &crate::Cancellation::test())
-            .unwrap();
-        assert_eq!(layout.total_rows(), 12);
-        let mut copy = PreviewCopyMode::host(layout, top, rows).unwrap();
-        copy.set_scroll_padding(0);
-        copy
-    }
-    /// Where the labels start, from the top.
-    fn labeled(copy: &PreviewCopyMode) -> Vec<(u64, u32)> {
-        let hints = &copy.quick_select.as_ref().unwrap().hints;
-        hints.iter().rev().map(|hint| (hint.range.start.y, hint.range.start.x)).collect()
-    }
-
-    #[test]
-    fn quick_select_has_no_labels_on_a_figure() {
-        let ctx = Context::default();
-        let mut copy = with_figure(0, 7);
-        assert!(copy.open_quick_select(true, 7));
-        assert_eq!(labeled(&copy), [(0, 0), (0, 4), (6, 0)]);
-        copy.cancel_quick_select();
-
-        // After a page, which starts in the figure, and back.
-        let mut copy = with_figure(0, 4);
-        assert!(copy.open_quick_select(true, 4));
-        assert_eq!(labeled(&copy), [(0, 0), (0, 4)]);
-        copy.input(&ctx, &[key(Key::PageDown)], 4);
-        assert_eq!((copy.top, labeled(&copy)), (4, vec![(6, 0), (7, 0)]));
-        copy.input(&ctx, &[key(Key::PageUp)], 4);
-        assert_eq!((copy.top, labeled(&copy)), (0, vec![(0, 0), (0, 4)]));
-
-        // In a pane that became taller.
-        let appearance = Appearance::default();
-        ctx.run_ui(egui::RawInput::default(), |ui| copy.paint(ui, &appearance, 8))
-            .textures_delta
-            .clear();
-        assert_eq!(labeled(&copy), [(0, 0), (0, 4), (6, 0), (7, 0)]);
-    }
-
-    #[test]
-    fn quick_select_over_a_figure_alone_has_no_matches() {
-        let ctx = Context::default();
-        let mut copy = with_figure(1, 4);
-        paint(&ctx, &mut copy, &[key(Key::J)]);
-        let before = (copy.mode.cursor, copy.top, copy.left);
-        assert_eq!(before.0.y, 2);
-        assert!(copy.open_quick_select(true, 4));
-        assert!(labeled(&copy).is_empty());
-        let output = paint(&ctx, &mut copy, &[]);
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Text(text) if text.galley.text().contains("NO MATCHES"))));
-        // No key is a label's, and there are some a page further.
-        paint(&ctx, &mut copy, &[Event::Text("a".into())]);
-        assert!(copy.quick_select_active());
-        paint(&ctx, &mut copy, &[key(Key::PageDown)]);
-        assert_eq!(labeled(&copy), [(6, 0), (7, 0), (8, 0)]);
-        paint(&ctx, &mut copy, &[key(Key::Escape)]);
-        assert!(!copy.quick_select_active());
-        assert_eq!((copy.mode.cursor, copy.top, copy.left), before);
-    }
-
-    #[test]
-    fn a_line_yank_by_label_takes_the_figure_it_goes_over() {
-        let ctx = Context::default();
-        let mut copy = with_figure(0, 4);
-        paint(&ctx, &mut copy, &[]);
-        let yank = Event::Key {
-            key: Key::Y,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::SHIFT,
-        };
-        paint(&ctx, &mut copy, &[yank]);
-        // The row it starts from has none, nor have the figure's.
-        assert!(labeled(&copy).is_empty());
-        paint(&ctx, &mut copy, &[key(Key::PageDown)]);
-        assert_eq!(labeled(&copy), [(6, 0), (7, 0)]);
-        let hints = &copy.quick_select.as_ref().unwrap().hints;
-        let label = hints.last().unwrap().label.clone();
-        let output = paint(&ctx, &mut copy, &[Event::Text(label)]);
-        let copied = output.platform_output.commands.iter().find_map(|command| match command {
-            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
-            _ => None,
-        });
-        assert_eq!(copied, Some("one two\n<svg/>\nword6\n"));
-    }
-
     #[test]
     fn search_prompt_toggles_regex_navigates_and_reports_invalid_patterns() {
         fn ctrl(key: Key) -> Event {
@@ -1015,24 +901,6 @@ mod yank_paint_tests {
         assert_eq!(cells[0].background, appearance.palette.background);
     }
 
-    /// A viewport four text rows tall on lines drawn at the given sizes.
-    fn sized(lines: &[(&str, f32)]) -> PreviewCopyMode {
-        let mut builder = crate::styled_document::DocumentBuilder::default();
-        for (text, scale) in lines {
-            let columns: Vec<u32> = (0..text.len() as u32).collect();
-            builder
-                .push_row_scaled(text, &columns, false, &[], None, *scale)
-                .unwrap();
-        }
-        let layout = builder
-            .finish()
-            .layout(8, &crate::Cancellation::test())
-            .unwrap();
-        let mut copy = PreviewCopyMode::host(layout, 0, 4).unwrap();
-        copy.set_scroll_padding(0);
-        copy
-    }
-
     #[test]
     fn words_are_walked_across_rows_that_hang_under_their_line() {
         let ctx = Context::default();
@@ -1072,93 +940,6 @@ mod yank_paint_tests {
         }
         let drawn: usize = output.shapes.iter().map(|clipped| bars(&clipped.shape)).sum();
         assert_eq!(drawn, 2);
-    }
-
-    #[test]
-    fn larger_rows_stay_in_view_under_the_cursor_and_the_last_page_is_reached() {
-        let ctx = Context::default();
-        let mut copy = sized(&[
-            ("one", 1.0),
-            ("two", 1.0),
-            ("HEAD", 2.0),
-            ("three", 1.0),
-            ("TAIL", 2.0),
-            ("four", 1.0),
-        ]);
-        // The pane holds two rows of text and the heading, which is two tall.
-        assert_eq!(copy.rows_in_view(4), 3);
-        let scales: Vec<f32> = preview::row_sizes(&copy.viewport(4, &Appearance::default()).unwrap(), 4)
-            .iter()
-            .map(|size| size.scale)
-            .collect();
-        assert_eq!(scales, [1.0, 1.0, 2.0, 1.0]);
-        // The row cut off at the pane's end is still numbered.
-        assert_eq!(copy.line_numbers(4, crate::picker::PreviewLineNumbers::Absolute, false).len(), 4);
-        // Counting four rows from the top would leave the cursor's out of view.
-        paint(&ctx, &mut copy, &[key(Key::J), key(Key::J), key(Key::J)]);
-        assert_eq!((copy.mode.cursor.y, copy.top), (3, 1));
-        // The last page is the three rows that fit, not the last four.
-        let end = Event::Key {
-            key: Key::G,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::SHIFT,
-        };
-        paint(&ctx, &mut copy, &[end]);
-        assert_eq!((copy.mode.cursor.y, copy.top), (5, 3));
-        paint(&ctx, &mut copy, &[key(Key::G), key(Key::G)]);
-        assert_eq!((copy.mode.cursor.y, copy.top), (0, 0));
-        // Scrolling reaches the last page too, and keeps the cursor in view.
-        copy.scroll(10, 4);
-        assert_eq!((copy.top, copy.mode.cursor.y), (3, 3));
-        copy.scroll(10, 4);
-        assert_eq!((copy.top, copy.mode.cursor.y), (3, 3));
-        copy.scroll(-10, 4);
-        assert_eq!((copy.top, copy.mode.cursor.y), (0, 2));
-        // The cursor does not leave the cells a larger row has room for.
-        paint(&ctx, &mut copy, &[key(Key::L), key(Key::L), key(Key::L), key(Key::L)]);
-        assert_eq!(copy.mode.cursor, CellPosition { x: 3, y: 2 });
-    }
-
-    #[test]
-    fn a_selection_is_filled_beside_rows_of_their_own_height() {
-        let ctx = Context::default();
-        let mut copy = sized(&[("HEAD", 2.0), ("text", 1.0), ("more", 1.0)]);
-        let mut height = 0.0;
-        let mut origin = egui::Pos2::ZERO;
-        let visual = Event::Key {
-            key: Key::V,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::SHIFT,
-        };
-        let events = [visual, key(Key::J)];
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            height = Appearance::default().typography.preview_row_height(ui.ctx());
-            origin = ui.cursor().min;
-            copy.input(ui.ctx(), &events, 4);
-            copy.paint(ui, &Appearance::default(), 4);
-        });
-        output.textures_delta.clear();
-        // Linewise rows are filled across the pane: the heading's twice as
-        // tall as the text's, which starts below it.
-        let color = Appearance::default().palette.preview_selection_background;
-        let fills: Vec<(f32, f32)> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect)
-                    if rect.fill == color && rect.rect.left() == origin.x && rect.rect.width() > 100.0 =>
-                {
-                    Some((rect.rect.top() - origin.y, rect.rect.height()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(fills, [(0.0, 2.0 * height), (2.0 * height, height)]);
     }
 
     fn paint(ctx: &Context, copy: &mut PreviewCopyMode, events: &[Event]) -> egui::FullOutput {
@@ -1404,40 +1185,6 @@ impl PinnedDocument {
     fn grid(&self, top: u64, rows: usize, appearance: &Appearance) -> Option<Preview> {
         self.handle.viewport(top, rows, appearance).ok()
     }
-    /// Whether any row is larger than the text size, so that how many are in
-    /// view depends on which.
-    fn scaled(&self) -> bool {
-        self.handle.scaled()
-    }
-    /// How many rows from `top` are wholly in view in a pane `rows` text
-    /// rows tall; rows past the end count as text rows.
-    fn in_view(&self, top: u64, rows: usize) -> usize {
-        if !self.scaled() {
-            return rows.max(1);
-        }
-        crate::styled_document::rows_in_view(
-            |y| self.handle.row_height(y),
-            self.rows(),
-            top,
-            rows.max(1),
-        )
-    }
-    /// The first row of the last page of a pane `rows` text rows tall.
-    fn last_top(&self, rows: usize) -> u64 {
-        if !self.scaled() {
-            return self.rows().saturating_sub(rows as u64);
-        }
-        crate::styled_document::last_page_top(|y| self.handle.row_height(y), self.rows(), rows)
-    }
-    /// Whether rows `top` to `bottom` are wholly in view together in a pane
-    /// `rows` text rows tall.
-    fn fits(&self, top: u64, bottom: u64, rows: usize) -> bool {
-        let count = bottom.saturating_sub(top).saturating_add(1);
-        count <= rows as u64 && {
-            let height: f32 = (top..=bottom).map(|y| self.handle.row_height(y)).sum();
-            height <= rows as f32 + 0.001
-        }
-    }
 }
 
 /// A line-number gutter entry; `current` marks the focused cursor's line.
@@ -1476,7 +1223,6 @@ impl PreviewCopyMode {
         let Preview::Grid {
             columns,
             cells,
-            mut figures,
             total_rows,
             lines,
         } = self.document.grid(self.top, rows, appearance)?
@@ -1484,12 +1230,8 @@ impl PreviewCopyMode {
             return None;
         };
         let left = (self.left as usize).min(columns.saturating_sub(1));
-        for figure in &mut figures {
-            figure.column -= left as isize;
-        }
         Some(Preview::Grid {
             columns: columns - left,
-            figures,
             cells: cells
                 .chunks(columns)
                 .flat_map(|row| row.iter().skip(left).cloned())
@@ -1546,12 +1288,10 @@ impl PreviewCopyMode {
         self.show_quick_select(quick)
     }
 
-    /// Whether `cell` is in the columns shown and in no row of a figure, whose
-    /// text is not seen: only those take quick select labels.
+    /// Whether `cell` is in the columns shown: only those take quick select
+    /// labels.
     fn shown(&self, cell: CellPosition) -> bool {
-        cell.x >= self.left
-            && cell.x < self.left.saturating_add(self.viewport_columns)
-            && !self.document.handle.on_figure(cell.y)
+        cell.x >= self.left && cell.x < self.left.saturating_add(self.viewport_columns)
     }
 
     /// Show `quick`; with none built, quick select ends. Whether it shows.
@@ -1610,13 +1350,6 @@ impl PreviewCopyMode {
         };
         let mut previous = self.top.checked_sub(1).and_then(|y| self.line_of(y));
         let mut numbers = Vec::with_capacity(rows);
-        // Larger rows leave room for fewer; one more than fit is cut off at
-        // the pane's end, and numbered as far as it shows.
-        let rows = if self.document.scaled() {
-            (self.document.in_view(self.top, rows) + 1).min(rows)
-        } else {
-            rows
-        };
         for y in self.top..self.top.saturating_add(rows as u64) {
             let line = self.line_of(y);
             let starts = line != previous;
@@ -1647,11 +1380,6 @@ impl PreviewCopyMode {
         let (style, columns) = numbered?;
         let numbers = self.line_numbers(rows, style, focused);
         Some(preview::Gutter { columns, numbers })
-    }
-
-    /// How many rows are wholly in view in a pane `rows` text rows tall.
-    pub(crate) fn rows_in_view(&self, rows: usize) -> usize {
-        self.document.in_view(self.top, rows)
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -1694,7 +1422,7 @@ impl PreviewCopyMode {
             rows,
         );
         // An anchor the viewport has scrolled away from leaves the cursor at its top.
-        let visible = copy.top..copy.top + copy.document.in_view(copy.top, rows) as u64;
+        let visible = copy.top..copy.top + rows.max(1) as u64;
         if let Some(anchor) = anchor.filter(|anchor| visible.contains(&anchor.y)) {
             let anchor = CellPosition {
                 x: anchor.x.min(metadata.columns - 1),
@@ -1719,13 +1447,13 @@ impl PreviewCopyMode {
     }
 
     fn new(document: PinnedDocument, revision: u64, top: usize, rows: usize) -> Self {
-        let top = (top as u64).min(document.last_top(rows));
+        let top = (top as u64).min(document.rows().saturating_sub(rows as u64));
         let view = View {
             cursor: CellPosition { x: 0, y: top },
             viewport_top: top,
             columns: document.columns(),
             total_rows: document.rows(),
-            viewport_rows: document.in_view(top, rows) as u32,
+            viewport_rows: rows.max(1) as u32,
         };
         let mut mode = CopyMode::default();
         mode.start(revision, view);
@@ -1753,16 +1481,12 @@ impl PreviewCopyMode {
         View {
             cursor: self.mode.cursor,
             viewport_top: self.top,
-            // The engine counts rows; larger ones leave fewer in view.
-            viewport_rows: self.document.in_view(self.top, rows) as u32,
+            viewport_rows: rows.max(1) as u32,
             columns: self.document.columns(),
             total_rows: self.document.rows(),
         }
     }
     fn reveal(&mut self, rows: usize) {
-        if self.document.scaled() {
-            return self.reveal_scaled(rows);
-        }
         self.top = crate::copy_controller::revealed_viewport_top(
             self.mode.cursor,
             self.view(rows),
@@ -1793,62 +1517,6 @@ impl PreviewCopyMode {
         };
         self.mode.cursor = cursor;
         self.search_anchor = cursor;
-    }
-    /// `reveal` where rows differ in height. How many are in view depends on
-    /// where the viewport is, which the engine's row arithmetic cannot know:
-    /// it is moved no further than shows the cursor's row whole with its
-    /// margin. Where both margins cannot be kept, the one below is.
-    fn reveal_scaled(&mut self, rows: usize) {
-        let rows = rows.max(1);
-        let Some(last) = self.document.rows().checked_sub(1) else {
-            return;
-        };
-        let cursor = self.mode.cursor.y.min(last);
-        let padding = u64::from(self.mode.scroll_padding()).min((rows as u64 - 1) / 2);
-        let mut top = self
-            .top
-            .min(self.document.last_top(rows))
-            .min(cursor.saturating_sub(padding));
-        let below = cursor.saturating_add(padding).min(last);
-        while top < cursor && !self.document.fits(top, below, rows) {
-            top += 1;
-        }
-        self.top = top;
-    }
-    /// `scroll` where rows differ in height: the engine would stop short of
-    /// a last page that holds fewer rows than the pane does text rows.
-    fn scroll_scaled(&mut self, delta: isize, rows: usize) {
-        let rows = rows.max(1);
-        let last_top = self.document.last_top(rows);
-        let current = self.top.min(last_top);
-        let top = if delta >= 0 {
-            current.saturating_add(delta as u64).min(last_top)
-        } else {
-            current.saturating_sub(delta.unsigned_abs() as u64)
-        };
-        self.top = top;
-        // A scroll stopped at either end does not move the cursor.
-        if top == current {
-            return;
-        }
-        let in_view = (self.document.in_view(top, rows) as u64)
-            .min(self.document.rows().saturating_sub(top))
-            .max(1);
-        let padding = u64::from(self.mode.scroll_padding()).min((in_view - 1) / 2);
-        let cursor = self.mode.cursor;
-        let y = cursor.y.clamp(top + padding, top + in_view - 1 - padding);
-        if y != cursor.y
-            && let Some(target) = self.document.resolve(CellPosition { x: cursor.x, y }, false)
-        {
-            self.mode.moved(
-                if delta >= 0 {
-                    Motion::Down
-                } else {
-                    Motion::Up
-                },
-                target,
-            );
-        }
     }
     fn search(&mut self, ctx: &Context, pattern: &str, forward: bool, count: u32, regex: bool) {
         self.search_job = None;
@@ -2232,9 +1900,6 @@ impl PreviewCopyMode {
     }
 
     pub(crate) fn scroll(&mut self, delta: isize, rows: usize) {
-        if self.document.scaled() {
-            return self.scroll_scaled(delta, rows);
-        }
         let view = self.view(rows);
         match crate::copy_controller::CopyController::new(
             &mut self.mode,
@@ -2301,18 +1966,14 @@ impl PreviewCopyMode {
         let Some(Preview::Grid {
             columns,
             mut cells,
-            mut figures,
             total_rows,
             ..
         }) = self.document.grid(self.top, rows, appearance)
         else {
             return;
         };
-        for figure in &mut figures {
-            figure.column -= self.left as isize;
-        }
         if let Some(quick) = &self.quick_select {
-            if quick.view.viewport_rows != self.document.in_view(self.top, rows) as u32
+            if quick.view.viewport_rows != rows.max(1) as u32
                 || previous_columns != self.viewport_columns
             {
                 let rebuilt = quick.at(
@@ -2372,7 +2033,6 @@ impl PreviewCopyMode {
                 Cow::Owned(Preview::Grid {
                     columns: visible,
                     cells,
-                    figures,
                     total_rows,
                     lines: None,
                 }),
@@ -2447,12 +2107,8 @@ impl PreviewCopyMode {
                     || (!selection.rectangle && selection.range.start.y != selection.range.end.y)
             })
         {
-            let spans = preview::row_spans(
-                ui.ctx(),
-                &appearance.typography,
-                cells.chunks(columns).map(preview::row_size),
-            );
-            for (y, span) in spans.into_iter().enumerate() {
+            let row_height = appearance.typography.page_row(ui.ctx());
+            for y in 0..cells.len() / columns {
                 let absolute = self.top + y as u64;
                 if absolute >= selection.range.start.y && absolute <= selection.range.end.y {
                     // The final characterwise row ends at its selected cell;
@@ -2463,14 +2119,13 @@ impl PreviewCopyMode {
                     let left = if !selection.linewise && absolute == selection.range.start.y {
                         selection.range.start.x.saturating_sub(self.left) as f32
                             * appearance.typography.cell_width.max(1.0)
-                            * preview::row_size(&cells[y * columns..]).scale
                     } else {
                         0.0
                     }
                     .min(ui.available_width());
                     let rect = egui::Rect::from_min_size(
-                        egui::pos2(left, span.top),
-                        egui::vec2(ui.available_width() - left, span.height),
+                        egui::pos2(left, y as f32 * row_height),
+                        egui::vec2(ui.available_width() - left, row_height),
                     );
                     fills.push((rect, color));
                 }
@@ -2572,26 +2227,6 @@ impl PreviewCopyMode {
                 }
             }
         }
-        // A figure can cover what is behind its cells, so it says for itself
-        // that it is selected, and that the cursor is in it.
-        for figure in &mut figures {
-            let first = self.top as i64 + figure.row as i64;
-            let rows = first..first + figure.rows as i64;
-            let holds = |range: &CellRange| {
-                (range.start.y as i64) < rows.end && range.end.y as i64 >= rows.start
-            };
-            figure.tint = match (&yank, &selected) {
-                (Some((range, false)), _) if holds(range) => Some(yank_background),
-                (_, Some((range, false))) if holds(range) => {
-                    Some(appearance.palette.preview_selection_background)
-                }
-                _ => None,
-            };
-            if !searching && rows.contains(&(self.mode.cursor.y as i64)) {
-                let cursor = appearance.palette.copy_cursor_background;
-                figure.outline = Some(cursor.unwrap_or(appearance.palette.accent));
-            }
-        }
         let left = self.left as usize;
         let visible = (columns.saturating_sub(left)).min(width as usize).max(1);
         let cells = cut(cells, columns, left, visible);
@@ -2601,7 +2236,6 @@ impl PreviewCopyMode {
             Cow::Owned(Preview::Grid {
                 columns: visible,
                 cells,
-                figures,
                 total_rows,
                 lines: None,
             }),

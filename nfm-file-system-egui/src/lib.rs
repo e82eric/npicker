@@ -43,7 +43,6 @@ impl<S: ItemsSource + 'static> PathPreview<S> {
             initial_page: request.initial_page,
             columns: request.columns,
             rows: request.rows,
-            cell: request.cell,
             scroll_offset: request.scroll_offset,
             foreground: request.foreground,
             background: request.background,

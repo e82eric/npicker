@@ -12,10 +12,6 @@ use std::time::{Duration, Instant};
 /// `CopyDocument`, this adapter may borrow a native host for a synchronous batch.
 pub trait CopyNavigationDocument {
     fn text_row(&self, row: u64) -> Result<Option<TextRow>, String>;
-    /// `text_row` as `j` and `k` go by it: see `CopyDocument::step_row`.
-    fn step_row(&self, row: u64) -> Result<Option<TextRow>, String> {
-        self.text_row(row)
-    }
     fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String>;
     fn selection_text(&self, selection: &CopySelection) -> Result<String, String>;
     /// The selection for a text object the host registered with
@@ -34,9 +30,6 @@ pub trait CopyNavigationDocument {
 impl<T: crate::copy_document::CopyDocument + ?Sized> CopyNavigationDocument for T {
     fn text_row(&self, row: u64) -> Result<Option<TextRow>, String> {
         crate::copy_document::CopyDocument::text_row(self, row).map(|row| row.map(|row| row.text))
-    }
-    fn step_row(&self, row: u64) -> Result<Option<TextRow>, String> {
-        crate::copy_document::CopyDocument::step_row(self, row).map(|row| row.map(|row| row.text))
     }
     fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String> {
         crate::copy_document::CopyDocument::resolve_cell(self, cell, right)
@@ -344,21 +337,13 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
     fn row(&self, y: u64) -> Option<TextRow> {
         record(self.document.text_row(y), &self.error).flatten()
     }
-    /// The row as `motion` goes by it.
-    fn row_for(&self, motion: Motion, y: u64) -> Option<TextRow> {
-        let row = match motion {
-            Motion::Up | Motion::Down => self.document.step_row(y),
-            _ => self.document.text_row(y),
-        };
-        record(row, &self.error).flatten()
-    }
     fn motion(&self, motion: Motion, count: u32, explicit: bool) -> MotionEvaluation {
         self.mode.evaluate_motion(
             motion,
             count,
             explicit,
             Some(self.view),
-            |y| self.row_for(motion, y),
+            |y| self.row(y),
             |cell, right| record(self.document.resolve_cell(cell, right), &self.error),
         )
     }
@@ -367,7 +352,7 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
         let document = self.document;
         let error = &self.error;
         self.mode.moved_with_rows(motion, target, |y| {
-            record(document.step_row(y), error).flatten()
+            record(document.text_row(y), error).flatten()
         });
         check(error)
     }

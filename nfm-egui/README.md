@@ -203,8 +203,7 @@ terminal state. Hosts can use distinct themes for distinct controls.
 
 Rows of previews and output pages are as tall as a picker's, the font's height and
 some padding, unless `Typography::page_row_height` says how tall they are. A
-terminal gives its own cell here, so a page has its rows. `PreviewRequest::cell`
-tells a provider the cell a preview is drawn in.
+terminal gives its own cell here, so a page has its rows.
 
 Copy exported font bytes and face indices into `FontFace`, register them into the
 host's existing `FontDefinitions`, then call `Context::set_fonts`. Registration
@@ -226,28 +225,19 @@ previews and output pages with them: implement `PagePainter` and give one
 to `Picker::set_page_painter` or `Output::set_page_painter`. Each picker and page
 needs its own. `paint` gets a `GridPage` and returns the shape that draws it, such
 as a paint callback. npicker draws nothing beside it. A page is its cells, with
-everything marked in them, and its `marks`: figures, the lines under headings and
-all else that is not of cells, as rectangles in pixels of a color or a `Picture`,
-in the order they are drawn, between what is behind the cells and their text. A
-picture's preview is a page with no cells and one mark.
-
-Only a host draws figures and the lines under headings. Without one, and in a
-page that it leaves, a figure's rows have its description. So a program with no such
-host lays its documents out without them: `nfm_markdown::Theme::figures` and
-`heading_line` are `None` unless it says otherwise.
+everything marked in them, and its `marks`: all that is not of cells, as rectangles
+in pixels of a color or a `Picture`, in the order they are drawn, between what is
+behind the cells and their text. A picture's preview is a page with no cells and one
+mark.
 
 A picture has a number of its own and never changes, so keep what was made of it
-by that. Call `Picture::refuse` for one that cannot be shown: the next page has
-the figure's description in its rows in place of it, or why you refused it. The
-pixels of figures out of view are kept, up to 128 MiB of them for the process, and
-then those looked at longest ago are let go of and drawn again when they are next
-in view. What a page that you hold has stays.
+by that. Call `Picture::refuse` for one that cannot be shown: the next page has why
+in its place.
 
 `paint` is asked every pass, so keep the shape of a page that is as it was. A
 host that draws on another thread returns the shape of the last page it finished,
 and asks for a repaint when the next is ready. `None` leaves the page
-to be drawn with egui's text. Rows drawn larger than the text are not larger in
-a host's drawing: leave the scales and the room under headings out of the theme.
+to be drawn with egui's text.
 
 ## Host-owned OpenGL
 
