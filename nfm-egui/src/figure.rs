@@ -5,10 +5,11 @@
 //!
 //! What draws a figure is the document's maker's: see [`Drawing`]. It is
 //! asked for the size the figure has on screen, on a thread of its own, and
-//! what it drew is kept for as long as that size is in use.
+//! what it drew is kept for as long as that size is in use, and there is room
+//! for it: see `MOST_KEPT`.
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, Vec2};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// Draws a figure's picture at the size it is shown.
 pub trait Drawing: Send + Sync + 'static {
@@ -66,6 +67,11 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+/// The most bytes that are kept of pictures that nothing shows, of all figures
+/// there are. One that is let go of is drawn again when it is next looked at,
+/// which for a large diagram takes 30 to 60 ms.
+const MOST_KEPT: usize = 128 * 1024 * 1024;
+
 /// The most pixels a picture is drawn with, and the most along a side: one
 /// shown larger is stretched.
 const MOST_PIXELS: f32 = 32.0 * 1024.0 * 1024.0;
@@ -90,14 +96,24 @@ struct State {
     failed: Option<([usize; 2], String)>,
     /// A thread is drawing it.
     drawing: bool,
+    looked: Looked,
 }
 
 struct Drawn {
     picture: Arc<Picture>,
     /// It was looked at since the last one was drawn.
     used: bool,
+    looked: Looked,
     /// The same for egui, once it was asked for.
     texture: Option<TextureHandle>,
+}
+
+/// When something was last looked at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Looked {
+    /// It only goes up, over all figures.
+    turn: u64,
+    pass: u64,
 }
 
 /// What there is of a figure's picture.
@@ -157,13 +173,17 @@ impl Figure {
             .min(1.0);
         let wanted = [pixels.x, pixels.y].map(|side| ((side * fit).round() as usize).max(1));
 
+        let pass = ctx.cumulative_pass_nr();
+        let looked = Looked { turn: LOOKS.fetch_add(1, Ordering::Relaxed), pass };
+        let mut begun = false;
         let mut state = lock(&self.state);
+        state.looked = looked;
         if let Some((size, drawn)) = state.drawn.take() {
             match drawn {
                 Ok(picture) => {
                     // Those of sizes that nothing has any more go.
                     state.pictures.retain_mut(|drawn| std::mem::take(&mut drawn.used));
-                    state.pictures.push(Drawn { picture, used: false, texture: None });
+                    state.pictures.push(Drawn { picture, used: false, looked, texture: None });
                     state.failed = None;
                 }
                 Err(error) => {
@@ -176,23 +196,40 @@ impl Figure {
         if let Some(at) = exact {
             state.pictures[at].used = true;
         }
+        if let Some(at) = exact.or(state.pictures.len().checked_sub(1)) {
+            state.pictures[at].looked = looked;
+        }
         let have = exact.is_some() || state.failed.as_ref().is_some_and(|(size, _)| *size == wanted);
         // One at a time: where the size changes while one is drawn, as a
         // pane is resized, the next is drawn at the size it has then.
         if !have && !state.drawing {
             match self.draw(ctx.clone(), wanted) {
-                Ok(()) => state.drawing = true,
+                Ok(()) => (state.drawing, begun) = (true, true),
                 Err(error) => {
                     state.failed = Some((wanted, format!("no thread to draw it on: {error}")));
                 }
             }
         }
         let shown = exact.map_or(state.pictures.last(), |at| state.pictures.get(at));
-        match (shown, &state.failed) {
+        let look = match (shown, &state.failed) {
             (Some(drawn), _) => Look::Ready(drawn.picture.clone()),
             (None, Some((_, error))) => Look::Failed(error.clone()),
             (None, None) => Look::Waiting,
+        };
+        drop(state);
+        if begun {
+            let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            kept.retain(|other| other.strong_count() > 0);
+            let ours = Arc::downgrade(&self.state);
+            if !kept.iter().any(|other| other.ptr_eq(&ours)) {
+                kept.push(ours);
+            }
+            let states: Vec<_> = kept.iter().filter_map(Weak::upgrade).collect();
+            drop(kept);
+            let room = MOST_KEPT.saturating_sub(wanted[0] * wanted[1] * 4);
+            let_go(&states, pass, room);
         }
+        look
     }
     /// The texture of `picture`, which [`Self::look`] just gave.
     fn texture(&self, ctx: &Context, picture: &Picture) -> Option<TextureId> {
@@ -232,6 +269,42 @@ impl Figure {
         Ok(())
     }
 }
+/// How often any figure was looked at.
+static LOOKS: AtomicU64 = AtomicU64::new(0);
+/// The figures that were ever drawn.
+static KEPT: Mutex<Vec<Weak<Mutex<State>>>> = Mutex::new(Vec::new());
+
+/// Let go of the pictures of `states` that were looked at longest ago, until
+/// those that nothing shows have no more than `most` bytes. A host shows those
+/// that its pages have. Without one, those are shown that were looked at in
+/// this `pass`, which may not have come to all of them yet, or the last one.
+fn let_go(states: &[Arc<Mutex<State>>], pass: u64, most: usize) {
+    let mut unseen = Vec::new();
+    for owner in states {
+        let state = lock(owner);
+        let kept = state.pictures.iter().map(|drawn| (&drawn.picture, drawn.looked));
+        // One that was out of view by the time it was drawn waits there.
+        let waits = state.drawn.iter().filter_map(|(_, drawn)| Some((drawn.as_ref().ok()?, state.looked)));
+        for (picture, looked) in kept.chain(waits) {
+            if Arc::strong_count(picture) == 1 && looked.pass + 1 < pass {
+                unseen.push((looked, owner, picture.id, picture.rgba.len()));
+            }
+        }
+    }
+    unseen.sort_by_key(|(looked, ..)| std::cmp::Reverse(*looked));
+    let mut bytes = 0;
+    for (_, owner, id, size) in unseen {
+        bytes += size;
+        if bytes > most {
+            let mut state = lock(owner);
+            state.pictures.retain(|drawn| drawn.picture.id != id);
+            if state.drawn.as_ref().is_some_and(|(_, drawn)| drawn.as_ref().is_ok_and(|picture| picture.id == id)) {
+                state.drawn = None;
+            }
+        }
+    }
+}
+
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state
         .lock()
@@ -317,6 +390,77 @@ mod tests {
             egui::vec2(13.0, 13.0),
             &|look| matches!(look, Look::Failed(why) if why != "no"),
         );
+    }
+    /// The room is for pictures out of view. Those in view stay, whatever they
+    /// take, and one that is gone is drawn again.
+    #[test]
+    fn pictures_looked_at_longest_ago_are_let_go_of() {
+        struct Large;
+        impl Drawing for Large {
+            fn draw(&self, size: [usize; 2]) -> Result<Vec<u8>, String> {
+                Ok(vec![9; size[0] * size[1] * 4])
+            }
+        }
+        let size = egui::vec2(2048.0, 2048.0);
+        let bytes = 16 * 1024 * 1024;
+        let room = MOST_KEPT / bytes;
+        let figures: Vec<_> = (0..room + 6).map(|_| Figure::new(size, "", "", Large)).collect();
+        let ctx = Context::default();
+        let mut input = egui::RawInput::default();
+        input.max_texture_side = Some(8192);
+        let pass = |look: &mut dyn FnMut()| {
+            ctx.run_ui(input.clone(), |_| look()).drop_without_applying_deltas();
+        };
+        let has = |figure: &Arc<Figure>| {
+            let state = lock(&figure.state);
+            state.pictures.len() + usize::from(state.drawn.is_some())
+        };
+        let is_drawn = |figure: &Arc<Figure>| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while lock(&figure.state).drawing {
+                assert!(std::time::Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let show = |shown: &[&Arc<Figure>]| {
+            let look = || shown.iter().filter(|figure| matches!(figure.look(&ctx, size), Look::Ready(_))).count();
+            pass(&mut || drop(look()));
+            shown.iter().for_each(|figure| is_drawn(figure));
+            pass(&mut || assert_eq!(look(), shown.len()));
+        };
+        // A page of a host's has the first one all along.
+        show(&[&figures[0]]);
+        let page = figures[0].look(&ctx, size);
+        assert!(matches!(page, Look::Ready(_)));
+        // Every other one is out of view by the time it is drawn.
+        for (i, figure) in figures.iter().enumerate().skip(1) {
+            if i % 2 == 0 {
+                show(&[figure]);
+            } else {
+                pass(&mut || drop(figure.look(&ctx, size)));
+                is_drawn(figure);
+            }
+            let unseen = figures[1..].iter().filter(|other| has(other) == 1).count();
+            // This one, and one that was in view in the last pass.
+            assert!(unseen <= room + 2, "{unseen}");
+        }
+        // The ones before the last have the room there is.
+        let kept: Vec<usize> = figures.iter().map(has).collect();
+        assert_eq!(kept[0], 1);
+        let gone = kept[1..].iter().take_while(|kept| **kept == 0).count();
+        assert!((figures.len() - 3 - room..=figures.len() - 1 - room).contains(&gone), "{kept:?}");
+        assert!(gone > 0 && kept[gone + 1..].iter().all(|kept| *kept == 1), "{kept:?}");
+        // One that is gone is there again.
+        assert_eq!(figures[1].look(&ctx, size), Look::Waiting);
+        show(&[&figures[1]]);
+        drop(page);
+        // More in view than there is room for: all of them stay.
+        let all: Vec<_> = figures.iter().collect();
+        show(&all);
+        for _ in 0..5 {
+            show(&all);
+            assert!(figures.iter().all(|figure| has(figure) == 1));
+        }
     }
     /// 165 pixels in the middle of six rows of 32: half a pixel is left over.
     #[test]
