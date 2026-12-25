@@ -7,7 +7,6 @@ description = "Markdown laid out as NFM styled documents"
 
 [dependencies]
 nfm-egui = { path = "../nfm-egui" }
-nfm-figure = { path = "../nfm-figure" }
 pulldown-cmark = { version = "0.13", default-features = false }
 two-face = "0.5.2"
 unicode-segmentation = "1.13"

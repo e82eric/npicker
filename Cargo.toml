@@ -16,7 +16,6 @@ members = [
     "nfm-preview",
     "nfm-output",
     "nfm-markdown",
-    "nfm-figure",
 ]
 resolver = "2"
 

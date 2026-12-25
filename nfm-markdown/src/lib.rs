@@ -2,10 +2,8 @@
 //! A preview or an output page wraps the lines to its width, and copy mode
 //! and quick select work on them.
 use nfm_egui::egui::Color32;
-use nfm_egui::figure::Figure;
 use nfm_egui::styled_document::{
-    ColumnStyleRun, DocumentBuilder, DocumentRange, Foot, LineFormat, Position, Style,
-    StyledDocument,
+    ColumnStyleRun, DocumentBuilder, DocumentRange, LineFormat, Position, Style, StyledDocument,
 };
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -21,11 +19,6 @@ pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
 pub const STRIKE: u8 = 4;
 pub const FAINT: u8 = 32;
-/// Text that is there to be found and is not seen, as a figure's is.
-const INVISIBLE: u8 = 16;
-/// Less than the blank row between other blocks, so a heading is nearer what
-/// it is the heading of than what is above.
-const HEADING_SPACE: f32 = 0.5;
 
 /// Colors for markdown; `None` uses the preview's text color.
 #[derive(Clone, Debug)]
@@ -33,16 +26,6 @@ pub struct Theme {
     pub text: Option<Color32>,
     /// Headings by level, the last repeating for deeper levels.
     pub headings: Vec<Color32>,
-    /// Heading sizes by level, as multiples of the text size. Deeper levels
-    /// are the text size; empty leaves every heading at it.
-    pub heading_scales: Vec<f32>,
-    /// The line across the pane under a heading of the first two levels, which
-    /// only a host that paints pages draws. `None` underlines the first level's
-    /// text instead.
-    pub heading_line: Option<Color32>,
-    /// The room under a heading, in rows of text, as part of its row and in
-    /// place of a blank row. With none, what follows is right under it.
-    pub heading_space: f32,
     /// Inline code, and fenced code that isn't highlighted.
     pub code: Color32,
     pub code_background: Option<Color32>,
@@ -59,14 +42,7 @@ pub struct Theme {
     pub alerts: [Color32; 5],
     /// Whether a link's address is shown after its text.
     pub link_destinations: bool,
-    /// What diagrams are drawn in, for a host that paints pages. With `None`
-    /// there are none: a fence of `svg` is its code, and a picture its
-    /// description.
-    pub figures: Option<nfm_figure::Colors>,
 }
-/// The files a document can show pictures from: the bytes of the one a
-/// picture's address names, if there is one.
-pub type Files<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 impl Default for Theme {
     fn default() -> Self {
         Self {
@@ -76,9 +52,6 @@ impl Default for Theme {
                 Color32::from_rgb(0x83, 0xa5, 0x98),
                 Color32::from_rgb(0x8e, 0xc0, 0x7c),
             ],
-            heading_scales: vec![1.5, 1.2],
-            heading_line: None,
-            heading_space: HEADING_SPACE,
             code: Color32::from_rgb(0xfe, 0x80, 0x19),
             code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
             inline_code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
@@ -94,7 +67,6 @@ impl Default for Theme {
                 Color32::from_rgb(0xfb, 0x49, 0x34),
             ],
             link_destinations: true,
-            figures: None,
         }
     }
 }
@@ -111,8 +83,6 @@ pub struct DocumentWriter {
     blank: bool,
     /// How the lines being written are laid out.
     format: LineFormat,
-    /// The line being written is this figure.
-    figure: Option<Arc<Figure>>,
     /// The lines ended, for tests: nfm lays documents out only for previews.
     #[cfg(test)]
     rows: Vec<Vec<(String, Style)>>,
@@ -133,16 +103,6 @@ impl DocumentWriter {
             .iter()
             .map(|row| row.iter().map(|(text, _)| text.as_str()).collect())
             .collect()
-    }
-    /// Writes lines `scale` times the text size from the next one ended, as
-    /// a heading is: they are that much taller and wrap that much sooner.
-    /// 1 is the text size.
-    pub fn set_scale(&mut self, scale: f32) {
-        self.format.scale = scale;
-    }
-    /// What the lines ended from here have under them, in their own last row.
-    pub fn set_foot(&mut self, foot: Foot) {
-        self.format.foot = foot;
     }
     /// Appends `text` to the current line; tabs become spaces and line breaks are
     /// dropped.
@@ -183,29 +143,10 @@ impl DocumentWriter {
         self.blank = text.is_empty();
         self.last_len = text.len();
         // Every row here is well formed, so this cannot fail.
-        let _ = match self.figure.take() {
-            Some(figure) => {
-                // It is not blank, though it may have no text.
-                self.blank = false;
-                self.builder
-                    .push_figure(&text, &columns, &styles, &self.format, figure)
-            }
-            None => self
-                .builder
-                .push_line(&text, &columns, &styles, &self.format),
-        };
+        let _ = self
+            .builder
+            .push_line(&text, &columns, &styles, &self.format);
         self.lines += 1;
-    }
-    /// Ends the current line as `figure`, after what the line starts with.
-    /// The figure's description is the line's text, under it.
-    pub fn figure(&mut self, figure: Arc<Figure>) {
-        let hidden = Style {
-            flags: INVISIBLE,
-            ..Default::default()
-        };
-        self.push(figure.description(), hidden);
-        self.figure = Some(figure);
-        self.end_line();
     }
     /// Whether the lines ended from here break between words rather than
     /// wherever the row ends.
@@ -253,16 +194,10 @@ impl DocumentWriter {
         self.push(text, style);
         self.end_line();
     }
-    /// Lays out `markdown` from the start of a line. A picture in it is its
-    /// description: see `markdown_with`.
+    /// Lays out `markdown` from the start of a line.
     pub fn markdown(&mut self, markdown: &str, theme: &Theme) {
-        self.markdown_with(markdown, theme, &|_| None);
-    }
-    /// `markdown`, whose pictures are those of `files`, if `theme` has figures.
-    /// One that is not there, or is no picture, is its description.
-    pub fn markdown_with(&mut self, markdown: &str, theme: &Theme, files: Files<'_>) {
         self.finish_line();
-        Markdown::new(self, theme, files).render(markdown);
+        Markdown::new(self, theme).render(markdown);
     }
     pub fn finish(mut self) -> Arc<StyledDocument> {
         self.finish_line();
@@ -326,20 +261,10 @@ struct Link {
     text: String,
     image: bool,
 }
-/// A picture there is a file for, whose description is being read.
-struct Picture {
-    address: String,
-    bytes: Vec<u8>,
-    description: String,
-}
 
 struct Markdown<'a> {
     out: &'a mut DocumentWriter,
     theme: &'a Theme,
-    files: Files<'a>,
-    picture: Option<Picture>,
-    /// The fence of `svg` being read.
-    svg: Option<String>,
     flags: u8,
     heading: Option<HeadingLevel>,
     links: Vec<Link>,
@@ -353,12 +278,6 @@ struct Markdown<'a> {
     /// A blank line is owed before the next line, with the bars of the
     /// quotes that line is in.
     gap: bool,
-    /// The last line is a heading with its own room under it, which the next
-    /// block has in place of the blank line.
-    headed: bool,
-    /// The last line is a paragraph's or a list's text, which a diagram goes
-    /// right under: it has a margin of its own.
-    told: bool,
     /// Inside an HTML comment, which can end in a later piece of HTML.
     comment: bool,
     /// Inside a front matter block.
@@ -381,13 +300,10 @@ fn cell_width(cell: &[(String, Style)]) -> usize {
 }
 
 impl<'a> Markdown<'a> {
-    fn new(out: &'a mut DocumentWriter, theme: &'a Theme, files: Files<'a>) -> Self {
+    fn new(out: &'a mut DocumentWriter, theme: &'a Theme) -> Self {
         Self {
             out,
             theme,
-            files,
-            picture: None,
-            svg: None,
             flags: 0,
             heading: None,
             links: Vec::new(),
@@ -397,8 +313,6 @@ impl<'a> Markdown<'a> {
             marker: None,
             table: None,
             gap: false,
-            headed: false,
-            told: false,
             comment: false,
             metadata: false,
             term: false,
@@ -443,13 +357,11 @@ impl<'a> Markdown<'a> {
                 .copied();
             // The levels past the sizes and colors are told apart by weight.
             style.flags |= match level {
-                HeadingLevel::H4 => BOLD | ITALIC,
-                HeadingLevel::H5 => ITALIC,
+                HeadingLevel::H5 => BOLD | ITALIC,
                 HeadingLevel::H6 => BOLD | FAINT,
                 _ => BOLD,
             };
-            style.underline =
-                level == HeadingLevel::H1 && self.theme.heading_line.is_none();
+            style.underline = level == HeadingLevel::H1;
         } else if !self.links.is_empty() {
             style.foreground = Some(self.theme.link);
             style.underline = true;
@@ -521,10 +433,12 @@ impl<'a> Markdown<'a> {
         self.out.set_hang(Vec::new());
         self.out.set_word_wrap(true);
         self.out.set_fill(None);
-        self.told = false;
-        let headed = std::mem::take(&mut self.headed);
-        if std::mem::take(&mut self.gap) && !headed && self.out.lines > 0 {
-            if self.quoted() {
+        if std::mem::take(&mut self.gap) && self.out.lines > 0 {
+            let quoted = self
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Quote { .. }));
+            if quoted {
                 // The quote's bar runs through the gap.
                 for (text, style) in &indent {
                     self.out.push(text, *style);
@@ -578,39 +492,13 @@ impl<'a> Markdown<'a> {
         self.shown(text, style);
     }
 
-    /// Whether the line being written is in a quote, and starts with its bar.
-    fn quoted(&self) -> bool {
-        self.blocks
-            .iter()
-            .any(|block| matches!(block, Block::Quote { .. }))
-    }
-
     /// Ends the block being written, leaving a blank line before the next.
     fn end_block(&mut self) {
         self.out.finish_line();
         self.gap = true;
-        self.headed = false;
-        self.told = false;
     }
 
     fn event(&mut self, event: Event<'_>) {
-        if let Some(picture) = &mut self.picture {
-            match event {
-                Event::End(TagEnd::Image) => self.end_picture(),
-                Event::Text(text) | Event::Code(text) => picture.description.push_str(&text),
-                Event::SoftBreak | Event::HardBreak => picture.description.push(' '),
-                _ => {}
-            }
-            return;
-        }
-        if let Some(svg) = &mut self.svg {
-            match event {
-                Event::End(TagEnd::CodeBlock) => self.end_svg(),
-                Event::Text(text) => svg.push_str(&text),
-                _ => {}
-            }
-            return;
-        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -626,8 +514,6 @@ impl<'a> Markdown<'a> {
             }
             Event::Html(html) => self.html(&html, true),
             Event::InlineHtml(html) => self.html(&html, false),
-            // After a figure, which ended its line.
-            Event::SoftBreak if self.table.is_none() && self.out.current.is_empty() => {}
             Event::SoftBreak => self.text(" "),
             Event::HardBreak if self.table.is_some() => self.text(" "),
             Event::HardBreak => {
@@ -667,68 +553,6 @@ impl<'a> Markdown<'a> {
                 self.shown(&format!("[{name}]"), style);
             }
         }
-    }
-
-    /// A figure on lines of its own, in the blocks it is in.
-    fn figure(&mut self, figure: Arc<Figure>) {
-        self.out.finish_line();
-        self.begin_line();
-        self.out.figure(figure);
-    }
-
-    /// The picture whose description was read. What is not one is said as a
-    /// picture there is no file for is, with why.
-    fn end_picture(&mut self) {
-        let (Some(picture), Some(colors)) = (self.picture.take(), &self.theme.figures) else {
-            return;
-        };
-        let Picture {
-            address,
-            bytes,
-            description,
-        } = picture;
-        let source = format!("![{description}]({address})");
-        let path = address.split(['?', '#']).next().unwrap_or_default();
-        let said = if description.is_empty() { &address } else { &description };
-        match nfm_figure::picture(&bytes, path, said, &source, colors) {
-            Ok(figure) => {
-                for link in &mut self.links {
-                    link.text.push_str(&description);
-                }
-                self.figure(figure);
-            }
-            Err(error) => {
-                let style = self.marker_style();
-                self.inline(&format!("[image: {said}: {error}]"), style);
-            }
-        }
-    }
-
-    /// The fence of `svg` that was read, drawn. One that is not an SVG is
-    /// shown as the code it is, after why.
-    fn end_svg(&mut self) {
-        let (Some(source), Some(colors)) = (self.svg.take(), &self.theme.figures) else {
-            return;
-        };
-        match nfm_figure::svg(&source, "", colors) {
-            Ok(figure) => {
-                self.gap &= !self.told;
-                self.figure(figure);
-            }
-            Err(error) => {
-                self.begin_line();
-                let style = Style {
-                    flags: FAINT,
-                    ..self.marker_style()
-                };
-                self.out.push(&format!("svg: {error}"), style);
-                self.out.end_line();
-                self.highlighter = highlighter("xml", self.theme.code_theme.as_deref());
-                self.code_lines(&source);
-                self.highlighter = None;
-            }
-        }
-        self.end_block();
     }
 
     fn code_lines(&mut self, text: &str) {
@@ -865,16 +689,7 @@ impl<'a> Markdown<'a> {
                 // A heading stands apart from what is above it.
                 self.end_block();
                 self.heading = Some(level);
-                let scale = self.theme.heading_scales.get(level as usize - 1).copied();
                 self.begin_line();
-                self.out.set_scale(scale.unwrap_or(1.0));
-                self.out.set_foot(Foot {
-                    line: self
-                        .theme
-                        .heading_line
-                        .filter(|_| matches!(level, HeadingLevel::H1 | HeadingLevel::H2)),
-                    space: if self.quoted() { 0.0 } else { self.theme.heading_space },
-                });
             }
             Tag::BlockQuote(kind) => {
                 self.out.finish_line();
@@ -905,12 +720,6 @@ impl<'a> Markdown<'a> {
                 };
                 self.out.push(title, style);
                 self.out.end_line();
-            }
-            Tag::CodeBlock(CodeBlockKind::Fenced(language))
-                if self.theme.figures.is_some() && language.trim().eq_ignore_ascii_case("svg") =>
-            {
-                self.out.finish_line();
-                self.svg = Some(String::new());
             }
             Tag::CodeBlock(kind) => {
                 self.out.finish_line();
@@ -993,19 +802,6 @@ impl<'a> Markdown<'a> {
                 image: false,
             }),
             Tag::Image { dest_url, .. } => {
-                // A heading or a table's cell has no room for one.
-                if self.theme.figures.is_some()
-                    && self.table.is_none()
-                    && self.heading.is_none()
-                    && let Some(bytes) = (self.files)(&dest_url)
-                {
-                    self.picture = Some(Picture {
-                        address: dest_url.to_string(),
-                        bytes,
-                        description: String::new(),
-                    });
-                    return;
-                }
                 let style = self.marker_style();
                 self.inline("[image: ", style);
                 self.links.push(Link {
@@ -1037,28 +833,15 @@ impl<'a> Markdown<'a> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph => {
-                // One that ends in a picture has ended its line.
-                let told = !self.out.current.is_empty();
-                self.end_block();
-                self.told = told;
-            }
-            TagEnd::HtmlBlock => self.end_block(),
+            TagEnd::Paragraph | TagEnd::HtmlBlock => self.end_block(),
             TagEnd::Heading(_) => {
                 self.heading = None;
-                // Its own room is under it, and no blank row. A quote's bar
-                // would have a break in that, and runs through a blank row.
-                let roomy = !self.out.current.is_empty() && !self.quoted();
                 self.end_block();
-                self.headed = roomy;
-                self.out.set_scale(1.0);
-                self.out.set_foot(Foot::default());
             }
             TagEnd::BlockQuote(_) => {
                 self.out.finish_line();
                 self.blocks.pop();
                 self.gap = true;
-                self.told = false;
             }
             TagEnd::CodeBlock => {
                 self.code_block = false;
@@ -1073,7 +856,6 @@ impl<'a> Markdown<'a> {
                     .blocks
                     .iter()
                     .any(|block| matches!(block, Block::List { .. }));
-                self.told = true;
             }
             TagEnd::Item => {
                 // An item with no text still shows its marker.
@@ -1228,113 +1010,11 @@ mod tests {
         written(markdown).texts()
     }
 
-    /// A theme with figures.
-    fn drawn() -> Theme {
-        Theme {
-            figures: Some(Default::default()),
-            ..Default::default()
-        }
-    }
-    /// The document of `markdown` with the files `files`, in a pane 40 cells
-    /// across.
-    fn shown(markdown: &str, files: Files<'_>) -> Arc<nfm_egui::styled_document::DocumentLayout> {
-        let mut writer = DocumentWriter::default();
-        writer.markdown_with(markdown, &drawn(), files);
-        let cell = nfm_egui::egui::vec2(10.0, 20.0);
-        writer
-            .finish()
-            .layout_for(40, cell, &nfm_egui::Cancellation::never())
-            .unwrap()
-    }
-    fn figures(
-        layout: &nfm_egui::styled_document::DocumentLayout,
-    ) -> Vec<nfm_egui::figure::GridFigure> {
-        use nfm_egui::copy_document::CopyDocument;
-        let rows = layout.total_rows();
-        match layout.viewport(0, rows, &Default::default()).unwrap() {
-            nfm_egui::Preview::Grid { figures, .. } => figures,
-            _ => panic!("a document is a grid"),
-        }
-    }
-    const SMALL: &str = r#"<svg viewBox="0 0 100 50" aria-label="a small thing"/>"#;
-
-    #[test]
-    fn a_fence_of_svg_is_a_figure_and_one_that_is_none_is_its_code() {
-        let layout = shown(&format!("Before\n\n```svg\n{SMALL}\n```\n\nAfter"), &|_| None);
-        let figures = figures(&layout);
-        assert_eq!(figures.len(), 1);
-        // Fifty points are three rows of twenty, right under the text.
-        assert_eq!((figures[0].row, figures[0].rows, figures[0].column), (1, 3, 0));
-        assert_eq!(figures[0].figure.description(), "a small thing");
-        // The text and the figure, then what follows, each with a blank row.
-        assert_eq!(layout.total_rows(), 7);
-        // The first figure's row after what is above it: right under text, and
-        // a blank row under what is no text or is itself a figure.
-        let files = |name: &str| (name == "a.svg").then(|| SMALL.as_bytes().to_vec());
-        for (above, row) in [
-            ("- one\n- two", 2),
-            ("- one\n\n- two", 3),
-            ("## Head", 1),
-            ("> quoted", 2),
-            ("```\ncode\n```", 2),
-            ("|a|\n|-|", 3),
-            ("![said](a.svg)", 4),
-            ("<p>html</p>", 2),
-        ] {
-            let layout = shown(&format!("{above}\n\n```svg\n{SMALL}\n```"), &files);
-            let last = self::figures(&layout).last().unwrap().row;
-            assert_eq!(last, row, "{above}");
-        }
-
-        let mut code = DocumentWriter::default();
-        code.markdown("```svg\n<svg>\n```\n", &drawn());
-        let code = code.texts();
-        assert!(code[0].starts_with("svg: "), "{code:?}");
-        assert_eq!(code[1], "  <svg>");
-        // One that says nothing of itself has a description all the same.
-        let silent = shown("```svg\n<svg viewBox=\"0 0 9 9\"/>\n```\n\n![](a.svg)", &files);
-        let said: Vec<_> = self::figures(&silent).iter().map(|figure| figure.figure.description().to_owned()).collect();
-        assert_eq!(said, ["a diagram", "a.svg"]);
-    }
-
-    #[test]
-    fn a_theme_with_no_figures_has_code_and_descriptions() {
-        let files = |name: &str| (name == "a.svg").then(|| SMALL.as_bytes().to_vec());
-        let mut writer = DocumentWriter::default();
-        let text = format!("# Head\n\n```svg\n{SMALL}\n```\n\n![said](a.svg) after");
-        writer.markdown_with(&text, &Theme::default(), &files);
-        let code = format!("  {SMALL}");
-        assert_eq!(writer.texts(), ["Head", "svg", &code, "", "[image: said] after", ""]);
-    }
-
-    #[test]
-    fn a_picture_with_a_file_is_a_figure_where_it_stands() {
-        let files = |name: &str| (name == "a.svg").then(|| SMALL.as_bytes().to_vec());
-        let layout = shown("- One\n\n  ![said](a.svg)\n  and more", &files);
-        let figures = figures(&layout);
-        assert_eq!(figures.len(), 1);
-        // Under the item's text, and what follows it is on a line of its own.
-        assert_eq!((figures[0].row, figures[0].column, figures[0].columns), (2, 2, 38));
-        assert_eq!(figures[0].figure.description(), "said");
-        use nfm_egui::copy_document::CopyDocument;
-        let row = |row| layout.text_row(row).unwrap().unwrap().text.text;
-        assert_eq!(row(5).trim_end(), "  and more");
-        // With no file, or in a table, it is its description.
-        assert_eq!(lines("![said](b.svg)")[0], "[image: said]");
-        let table = shown("|a|\n|-|\n|![said](a.svg)|", &files);
-        assert!(self::figures(&table).is_empty());
-        // A file that is no picture says so.
-        let broken = |_: &str| Some(b"nothing".to_vec());
-        let layout = shown("![said](a.png)", &broken);
-        let first = layout.text_row(0).unwrap().unwrap().text.text;
-        assert!(first.starts_with("[image: said: "), "{first}");
-    }
-
     #[test]
     fn blocks_are_separated_and_inline_text_joins() {
         assert_eq!(
             lines("# Title\n\nSome *text*\nwrapped `code`.\n\nNext."),
-            ["Title", "Some text wrapped code.", "", "Next.", ""]
+            ["Title", "", "Some text wrapped code.", "", "Next.", ""]
         );
     }
 
@@ -1379,7 +1059,7 @@ mod tests {
         assert_eq!(heading, "Head");
         assert_eq!(style.foreground, Some(theme.headings[1]));
         assert_eq!(style.flags, BOLD);
-        let body: Vec<_> = rows[1]
+        let body: Vec<_> = rows[2]
             .iter()
             .map(|(text, style)| (text.as_str(), style.flags, style.foreground))
             .collect();
@@ -1392,153 +1072,6 @@ mod tests {
                 (" ", 0, None),
                 ("link", 0, Some(theme.link)),
                 (" (u)", FAINT, Some(theme.marker)),
-            ]
-        );
-    }
-
-    #[test]
-    fn headings_are_larger_by_level_and_the_text_after_them_is_not() {
-        use nfm_egui::copy_document::CopyDocument;
-        let scales = |theme: &Theme| -> Vec<f32> {
-            let mut writer = DocumentWriter::default();
-            writer.markdown("# One\n\n## Two\n\n### Three\n\n#### Four\n\ntext", theme);
-            let layout = writer
-                .finish()
-                .layout(80, &nfm_egui::Cancellation::never())
-                .unwrap();
-            // Rows: the headings, each with a blank row above it but the
-            // first, then the text and the blank row at the end.
-            assert_eq!(layout.total_rows(), 9);
-            (0..9).step_by(2).map(|row| layout.row_scale(row)).collect()
-        };
-        assert_eq!(
-            scales(&Theme::default()),
-            [1.5, 1.2, 1.0, 1.0, 1.0]
-        );
-        let flat = Theme {
-            heading_scales: Vec::new(),
-            ..Theme::default()
-        };
-        assert_eq!(scales(&flat), [1.0; 5]);
-    }
-
-    /// Each row's text and how tall it is.
-    fn heights(markdown: &str) -> Vec<(String, f32)> {
-        use nfm_egui::copy_document::CopyDocument;
-        let mut writer = DocumentWriter::default();
-        writer.markdown(markdown, &Theme::default());
-        let layout = writer
-            .finish()
-            .layout(40, &nfm_egui::Cancellation::never())
-            .unwrap();
-        (0..layout.total_rows() as u64)
-            .map(|row| {
-                let text = layout.text_row(row).unwrap().unwrap().text.text;
-                (text.trim().to_string(), layout.row_height(row))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_heading_with_no_room_under_it_is_a_row_as_tall_as_the_text() {
-        let mut writer = DocumentWriter::default();
-        let theme = Theme { heading_space: 0.0, heading_scales: vec![], ..Default::default() };
-        writer.markdown("above\n\n## Two\n\nbelow", &theme);
-        let layout = writer.finish().layout(40, &nfm_egui::Cancellation::never()).unwrap();
-        // No blank row takes the place of the room.
-        assert_eq!(layout.total_rows(), 5);
-        use nfm_egui::copy_document::CopyDocument;
-        assert!((0..5).all(|row| layout.row_height(row) == 1.0));
-        assert_eq!(layout.text_row(3).unwrap().unwrap().text.text.trim(), "below");
-    }
-
-    #[test]
-    fn a_heading_has_its_own_room_under_it_and_a_blank_row_above() {
-        let row = |text: &str, height: f32| (text.to_string(), height);
-        assert_eq!(
-            heights("above\n\n## Two\n\nbelow\n\nnext"),
-            [
-                row("above", 1.0),
-                row("", 1.0),
-                row("Two", 1.2 + HEADING_SPACE),
-                row("below", 1.0),
-                row("", 1.0),
-                row("next", 1.0),
-                row("", 1.0),
-            ]
-        );
-        // Whatever block follows it, and a document ends with a blank row.
-        for block in ["- a", "> a", "```\na\n```", "|a|\n|-|", "<b>a</b>", "[^1]: a", "a\n: b"] {
-            let rows = heights(&format!("## Two\n\n{block}"));
-            assert_eq!(rows[0], row("Two", 1.2 + HEADING_SPACE), "{block}");
-            assert_ne!(rows[1].0, "", "{block}");
-        }
-        // The rule, which has no text, and the blank row at the end.
-        assert_eq!(heights("## Two\n\n---").len(), 3);
-        assert_eq!(heights("# One")[1], row("", 1.0));
-        // A quote's bar runs on through a blank row.
-        assert_eq!(
-            heights("> ## Two\n>\n> below"),
-            [row("│ Two", 1.2), row("│", 1.0), row("│ below", 1.0), row("", 1.0)]
-        );
-        // One with no text is no row, and what is around it stays apart.
-        assert_eq!(
-            heights("above\n\n##\n\nbelow"),
-            [
-                row("above", 1.0),
-                row("", 1.0),
-                row("below", 1.0),
-                row("", 1.0),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_first_two_levels_have_a_line_under_their_last_row() {
-        use nfm_egui::copy_document::CopyDocument;
-        let rows = |theme: &Theme| -> Vec<(String, bool, bool)> {
-            let mut writer = DocumentWriter::default();
-            writer.markdown("# One two\n\n## Two\n\n### Three\n\ntext", theme);
-            let layout = writer
-                .finish()
-                .layout(10, &nfm_egui::Cancellation::never())
-                .unwrap();
-            let appearance = nfm_egui::Appearance::default();
-            let nfm_egui::Preview::Grid { cells, .. } =
-                layout.viewport(0, 9, &appearance).unwrap()
-            else {
-                panic!("layouts page as grids");
-            };
-            cells
-                .chunks(10)
-                .map(|row| {
-                    let text: String = row.iter().map(|cell| cell.text.as_str()).collect();
-                    assert!(row.iter().all(|cell| cell.foot == row[0].foot));
-                    (text.trim().to_string(), row[0].foot.line.is_some(), row[0].underline)
-                })
-                .filter(|(text, _, _)| !text.is_empty())
-                .collect()
-        };
-        let row = |text: &str, under, underline| (text.to_string(), under, underline);
-        // The first heading's text is larger, so it takes two rows.
-        assert_eq!(
-            rows(&Theme { heading_line: Some(Color32::RED), ..Theme::default() }),
-            [
-                row("One", false, false),
-                row("two", true, false),
-                row("Two", true, false),
-                row("Three", false, false),
-                row("text", false, false),
-            ]
-        );
-        assert_eq!(
-            rows(&Theme::default()),
-            [
-                row("One", false, true),
-                row("two", false, true),
-                row("Two", false, false),
-                row("Three", false, false),
-                row("text", false, false),
             ]
         );
     }
@@ -1780,9 +1313,8 @@ mod tests {
     #[test]
     fn deeper_headings_differ_by_weight() {
         let flags = |markdown: &str| written(markdown).rows[0][0].1.flags;
-        assert_eq!(flags("### Three"), BOLD);
-        assert_eq!(flags("#### Four"), BOLD | ITALIC);
-        assert_eq!(flags("##### Five"), ITALIC);
+        assert_eq!(flags("#### Four"), BOLD);
+        assert_eq!(flags("##### Five"), BOLD | ITALIC);
         assert_eq!(flags("###### Six"), BOLD | FAINT);
     }
 

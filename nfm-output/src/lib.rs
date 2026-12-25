@@ -340,32 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn markdown_has_the_theme_it_is_run_with() {
-        let largest = |writer: &OutputWriter| {
-            let document = writer.document().expect("something was published");
-            let layout = document
-                .layout(200, &nfm_egui::Cancellation::never())
-                .unwrap();
-            use nfm_egui::copy_document::CopyDocument;
-            let rows = 0..layout.total_rows() as u64;
-            rows.map(|row| layout.row_height(row))
-                .fold(0.0, f32::max)
-        };
-        let plain = Theme {
-            heading_scales: Vec::new(),
-            heading_space: 0.0,
-            ..Default::default()
-        };
-        for (theme, size) in [(Theme::default(), 2.0), (plain, 1.0)] {
-            let writer = OutputWriter::new();
-            let spec = shell("echo # Title");
-            run_with(spec, writer.clone(), Format::Markdown, theme).unwrap();
-            wait(&writer);
-            assert_eq!(largest(&writer), size);
-        }
-    }
-
-    #[test]
     fn markdown_is_laid_out_and_a_failure_still_said_after_it() {
         let writer = OutputWriter::new();
         run(
@@ -379,7 +353,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
         assert_eq!(
             lines,
-            ["Title", "\u{2022} one", "", "Exited with code 3"]
+            ["Title", "", "\u{2022} one", "", "Exited with code 3"]
         );
     }
 
