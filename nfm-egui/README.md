@@ -89,9 +89,7 @@ preview's keys (move, search, select, copy), and reports only
 learns of it with `on_close` or `is_closed` and stops. The `nfm-output` crate
 is such a producer: `nfm_output::run(spec, writer, format)` runs a program and
 publishes what it prints, as a terminal shows it or laid out as markdown (the
-`nfm-markdown` crate). With `OutputConfig::from_start` the page is read as a
-document is, from its start, and a host that shows it in a pane of its own
-draws it there, with no frame, with `Output::keys_in` and `Output::paint_in`.
+`nfm-markdown` crate).
 
 The host also handles input routing, IME, platform output, repaint wakeups and
 buffer presentation. The context's repaint callback wakes the host on background

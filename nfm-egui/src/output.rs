@@ -136,17 +136,10 @@ impl OutputWriter {
 pub struct OutputConfig {
     /// Rows of text shown. A full-pane placement shows as many as fit.
     pub rows: usize,
-    /// The page is read from its start, as a document is, and stays where
-    /// its reader left it when other text takes its place. Without this it
-    /// follows its end, as the output of a program is read.
-    pub from_start: bool,
 }
 impl Default for OutputConfig {
     fn default() -> Self {
-        Self {
-            rows: 24,
-            from_start: false,
-        }
+        Self { rows: 24 }
     }
 }
 
@@ -163,12 +156,10 @@ pub struct Output {
     writer: OutputWriter,
     /// The document as laid out for the pane, with the reader's place in it.
     viewport: Option<PreviewCopyMode>,
-    /// What `viewport` was laid out from: the writer's version, the pane's
-    /// columns and rows, and the size of a cell.
-    laid_out: Option<(u64, usize, usize, egui::Vec2)>,
+    /// What `viewport` was laid out from: the writer's version, and the
+    /// pane's columns and rows.
+    laid_out: Option<(u64, usize, usize)>,
     layout: Option<Arc<DocumentLayout>>,
-    /// How far the wheel has turned, in points, short of a row's height.
-    turned: f32,
     /// The document's end is in view, so the view moves with it.
     following: bool,
     page_painter: Option<Rc<dyn PagePainter>>,
@@ -182,13 +173,12 @@ impl Output {
         Self {
             id: id_slot.id(),
             _id_slot: id_slot,
-            following: !config.from_start,
             config,
             writer,
             viewport: None,
             laid_out: None,
             layout: None,
-            turned: 0.0,
+            following: true,
             page_painter: None,
         }
     }
@@ -235,24 +225,21 @@ impl Output {
     /// and only the last, open block redone, with one whole pass when the
     /// writer finishes. Markdown rules out a plain append, since later text
     /// can change how earlier text in the same block is laid out.
-    fn refresh(&mut self, columns: usize, rows: usize, cell: egui::Vec2) {
+    fn refresh(&mut self, columns: usize, rows: usize) {
         let (version, document, _) = self.writer.current();
-        if self.laid_out == Some((version, columns, rows, cell)) {
+        if self.laid_out == Some((version, columns, rows)) {
             return;
         }
         if self.viewport.as_ref().is_some_and(Self::engaged) {
             return;
         }
-        let before = self.laid_out.replace((version, columns, rows, cell));
+        let before = self.laid_out.replace((version, columns, rows));
         let place = self
             .viewport
             .as_ref()
             .map(|viewport| (viewport.top as usize, viewport.mode.cursor));
-        let layout = document.and_then(|document| {
-            document
-                .layout_for(columns, cell, &Cancellation::never())
-                .ok()
-        });
+        let layout =
+            document.and_then(|document| document.layout(columns, &Cancellation::never()).ok());
         // The same document in a pane of another size: its reader's place
         // is what is there, whichever row that is now.
         let same = before.is_some_and(|(laid_out, ..)| laid_out == version);
@@ -271,33 +258,22 @@ impl Output {
         };
         self.layout = layout.clone();
         let total = layout.as_ref().map_or(0, |layout| layout.total_rows());
-        // Larger rows, such as headings, leave fewer in view than `rows`.
-        let last_page = layout
-            .as_ref()
-            .map_or(0, |layout| layout.last_page_top(rows));
+        let last_page = total.saturating_sub(rows);
         let top = match place {
             Some((top, _)) if !self.following => top.min(last_page),
-            None if !self.following => 0,
             _ => last_page,
         };
-        let in_view = layout
-            .as_ref()
-            .map_or(rows, |layout| layout.rows_in_view(top, rows));
         self.viewport = layout.and_then(|layout| PreviewCopyMode::host(layout, top, rows));
         if let Some(viewport) = &mut self.viewport {
             // The cursor stays where it was, within the rows in view; at the
             // end while following it.
             let last_row = total.saturating_sub(1) as u64;
-            let (first, last) = (
-                top as u64,
-                ((top + in_view).saturating_sub(1) as u64).min(last_row),
-            );
+            let (first, last) = (top as u64, ((top + rows).saturating_sub(1) as u64).min(last_row));
             viewport.mode.cursor = match place {
                 Some((_, cursor)) if !self.following => CellPosition {
                     x: cursor.x.min(columns.saturating_sub(1) as u32),
                     y: cursor.y.clamp(first, last),
                 },
-                None if !self.following => CellPosition { x: 0, y: 0 },
                 _ => CellPosition { x: 0, y: last },
             };
         }
@@ -306,113 +282,9 @@ impl Output {
     /// and the cursor is on it. Moving up a row is enough to stop following.
     fn at_end(&self, rows: usize) -> bool {
         self.viewport.as_ref().is_none_or(|viewport| {
-            viewport.top + viewport.rows_in_view(rows) as u64 >= viewport.rows()
+            viewport.top + rows as u64 >= viewport.rows()
                 && viewport.mode.cursor.y + 1 >= viewport.rows()
         })
-    }
-    /// How a pane `size` points large is laid out: the columns and rows it
-    /// holds, and how large a cell is.
-    fn fit(ctx: &Context, size: egui::Vec2, appearance: &Appearance) -> (usize, usize, egui::Vec2) {
-        let cell = egui::vec2(
-            appearance.typography.cell_width.max(1.0),
-            appearance.typography.page_row(ctx).max(1.0),
-        );
-        let rows = appearance.typography.page_rows(ctx, size.y);
-        let columns = appearance.typography.page_columns(size.x);
-        (columns, rows, cell)
-    }
-    /// Take the keys typed this frame, for the page as it is shown in a pane
-    /// `rows` rows tall. True when Escape had nothing of the page's own
-    /// to leave.
-    fn take_keys(&mut self, ctx: &Context, rows: usize) -> bool {
-        let events = ctx.input(|input| input.events.clone());
-        let leave = match &mut self.viewport {
-            Some(viewport) => {
-                if events.iter().any(|event| {
-                    matches!(event, Event::Key { key: Key::C, pressed: true, modifiers, .. }
-                        if modifiers.command && modifiers.shift)
-                }) {
-                    viewport.copy_all(ctx);
-                }
-                viewport.input(ctx, &events, rows)
-            }
-            // Nothing to read yet: Escape still leaves.
-            None => events.iter().any(|event| {
-                matches!(
-                    event,
-                    Event::Key {
-                        key: Key::Escape,
-                        pressed: true,
-                        ..
-                    }
-                )
-            }),
-        };
-        ctx.input_mut(|input| {
-            input.events.retain(|event| {
-                !matches!(
-                    event,
-                    Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut
-                )
-            })
-        });
-        leave
-    }
-    /// The keys typed this frame, for a page the host draws with `paint_in`
-    /// in `rect`. True when Escape had nothing of the page's own to leave,
-    /// such as a selection or a search.
-    pub fn keys_in(&mut self, ctx: &Context, rect: egui::Rect, appearance: &Appearance) -> bool {
-        self.writer.attach(ctx);
-        let (columns, rows, cell) = Self::fit(ctx, rect.size(), appearance);
-        self.refresh(columns, rows, cell);
-        self.take_keys(ctx, rows)
-    }
-    /// Draw the page in `rect` of a pane of the host's, with no frame and no
-    /// layer of its own, over whatever background is there. `focused` is
-    /// whether the pane has the keyboard, which `keys_in` takes, and `wheel`
-    /// whether the pointer is the page's where it is.
-    pub fn paint_in(
-        &mut self,
-        ui: &mut egui::Ui,
-        rect: egui::Rect,
-        appearance: &Appearance,
-        focused: bool,
-        wheel: bool,
-    ) {
-        let ctx = ui.ctx().clone();
-        self.writer.attach(&ctx);
-        let (columns, rows, cell) = Self::fit(&ctx, rect.size(), appearance);
-        self.refresh(columns, rows, cell);
-        let over = wheel
-            && ctx.input(|input| input.pointer.latest_pos().is_some_and(|at| rect.contains(at)));
-        if over {
-            // As far as the wheel turns, a row at a time.
-            self.turned -= ctx.input(|input| input.smooth_scroll_delta.y);
-            let turned = (self.turned / cell.y).trunc();
-            self.turned -= turned * cell.y;
-            if let Some(viewport) = self.viewport.as_mut().filter(|_| turned != 0.0) {
-                viewport.scroll(turned as isize, rows);
-            }
-        } else {
-            self.turned = 0.0;
-        }
-        let pane = egui::Rect::from_min_size(
-            rect.min,
-            egui::vec2(rect.width(), (rows as f32 * cell.y).min(rect.height())),
-        );
-        let place = egui::UiBuilder::new()
-            .id_salt(self.id)
-            .max_rect(pane)
-            .layout(egui::Layout::top_down(egui::Align::LEFT));
-        ui.scope_builder(place, |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            if let Some(viewport) = &mut self.viewport {
-                let painter = self.page_painter.as_deref();
-                viewport.paint_layers(ui, appearance, rows, focused, None, painter);
-            }
-        });
-        self.following = !self.config.from_start && self.at_end(rows);
     }
     /// Draw within an existing host egui pass. A disabled page is drawn and
     /// takes no input. Returns what happened that the host answers, if
@@ -426,18 +298,56 @@ impl Output {
     ) -> Option<OutputEvent> {
         let interactive = !disabled;
         self.writer.attach(ctx);
+        let row_height = appearance.typography.page_row(ctx).max(1.0);
         let rect = placement.rect(self.height(ctx, appearance));
         let inner = egui::vec2(
             (rect.width() - PANEL_FRAME_WIDTH).max(1.0),
             (rect.height() - PANEL_FRAME_HEIGHT).max(0.0),
         );
-        let (columns, rows, cell) = Self::fit(ctx, inner, appearance);
-        let row_height = cell.y;
-        self.refresh(columns, rows, cell);
+        let rows = appearance.typography.page_rows(ctx, inner.y);
+        let columns = appearance.typography.page_columns(inner.x);
+        self.refresh(columns, rows);
 
         let mut event = None;
-        if interactive && self.take_keys(ctx, rows) {
-            event = Some(OutputEvent::Cancelled);
+        if interactive {
+            let events = ctx.input(|input| input.events.clone());
+            let leave = match &mut self.viewport {
+                Some(viewport) => {
+                    if events.iter().any(|event| {
+                        matches!(event, Event::Key { key: Key::C, pressed: true, modifiers, .. }
+                            if modifiers.command && modifiers.shift)
+                    }) {
+                        viewport.copy_all(ctx);
+                    }
+                    viewport.input(ctx, &events, rows)
+                }
+                // Nothing to read yet: Escape still leaves.
+                None => events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Escape,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                }),
+            };
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        Event::Key { .. }
+                            | Event::Text(_)
+                            | Event::Paste(_)
+                            | Event::Copy
+                            | Event::Cut
+                    )
+                })
+            });
+            if leave {
+                event = Some(OutputEvent::Cancelled);
+            }
         }
         if rect.is_positive() {
             let finished = self.writer.is_finished();
@@ -487,7 +397,7 @@ impl Output {
                 });
         }
         // Where the reader is now says whether to follow what comes next.
-        self.following = !self.config.from_start && self.at_end(rows);
+        self.following = self.at_end(rows);
         event
     }
     #[cfg(test)]
@@ -506,66 +416,6 @@ impl Drop for Output {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn a_page_read_from_its_start_stays_where_it_is_and_turns_as_the_wheel_does() {
-        let ctx = Context::default();
-        let writer = OutputWriter::new();
-        let config = OutputConfig { from_start: true, ..Default::default() };
-        let mut page = Output::new("read", config, writer.clone());
-        let rect = egui::Rect::from_min_size(egui::pos2(50.0, 40.0), egui::vec2(400.0, 300.0));
-        let mut draw = |events: Vec<Event>, focused: bool, wheel: bool| {
-            let input = egui::RawInput { events, ..Default::default() };
-            let frame = ctx.run_ui(input, |ui| {
-                let appearance = Appearance::default();
-                if focused {
-                    page.keys_in(&ctx, rect, &appearance);
-                }
-                page.paint_in(ui, rect, &appearance, focused, wheel);
-            });
-            frame.drop_without_applying_deltas();
-            page.top()
-        };
-        let lines = |count: usize| StyledDocument::from_text(&"line\n".repeat(count));
-        writer.publish(lines(100));
-        assert_eq!(draw(vec![], true, true), Some(0));
-        let key = |key, shift| Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers { shift, ..Default::default() },
-        };
-        // Down to its end, and more text there does not take it further,
-        let end = draw(vec![key(Key::G, true)], true, true).unwrap();
-        assert!(end > 50);
-        // but by the margin the cursor keeps, now that there is more below.
-        writer.publish(lines(200));
-        let after = draw(vec![], true, true).unwrap();
-        assert!((end..=end + 2).contains(&after), "{end} {after}");
-        let end = after;
-        // The wheel is the page's where the pointer is over it, focused or
-        // not, and only where the host says it is.
-        let turn = |up: f32| Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, up),
-            phase: egui::TouchPhase::Move,
-            modifiers: Default::default(),
-        };
-        draw(vec![Event::PointerMoved(rect.center())], false, true);
-        assert_eq!(draw(vec![turn(400.0)], false, false), Some(end));
-        for _ in 0..30 {
-            draw(vec![], false, false);
-        }
-        draw(vec![turn(400.0)], false, true);
-        let mut top = 0;
-        for _ in 0..60 {
-            top = draw(vec![], false, true).unwrap();
-        }
-        let row = Appearance::default().typography.preview_row_height(&ctx);
-        let rows = (400.0 / row) as u64;
-        assert!((end - top).abs_diff(rows) <= 1, "{end} {top} {rows}");
-    }
 
     fn draw(ctx: &Context, page: &mut Output, events: Vec<Event>) -> Option<OutputEvent> {
         let mut shown = None;
@@ -607,7 +457,7 @@ mod tests {
     fn page(rows: usize) -> (Output, OutputWriter) {
         let writer = OutputWriter::new();
         (
-            Output::new("output-test", OutputConfig { rows, ..Default::default() }, writer.clone()),
+            Output::new("output-test", OutputConfig { rows }, writer.clone()),
             writer,
         )
     }
@@ -660,6 +510,34 @@ mod tests {
         writer.publish(lines(60));
         draw(&ctx, &mut page, vec![]);
         assert!(page.top() < Some(50), "{:?}", page.top());
+    }
+
+    #[test]
+    fn the_reader_stays_at_the_same_text_when_the_pane_is_of_another_size() {
+        let ctx = Context::default();
+        let (mut page, writer) = page(5);
+        let text: Vec<String> = (0..40).map(|line| format!("{line} {}", "word ".repeat(20))).collect();
+        writer.publish(StyledDocument::from_text(&text.join("\n")));
+        let top = |page: &mut Output, width: f32, events: Vec<Event>| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let frame = ctx.run_ui(input, |ui| {
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
+                page.show(ui.ctx(), Placement::new(bounds), &Appearance::default(), false);
+            });
+            frame.drop_without_applying_deltas();
+            let (viewport, layout) = (page.viewport.as_ref().unwrap(), page.layout.as_ref().unwrap());
+            let line = |y| crate::copy_document::CopyDocument::line_number(&**layout, y).unwrap();
+            (line(viewport.top), viewport.rows())
+        };
+        top(&mut page, 1000.0, vec![]);
+        let wide = top(&mut page, 1000.0, vec![key(Key::K); 20]);
+        assert!((10..30).contains(&wide.0), "{wide:?}");
+        let narrow = top(&mut page, 300.0, vec![]);
+        assert!(narrow.1 > wide.1, "its lines wrap there");
+        // But for the margin the cursor keeps.
+        assert!(narrow.0.abs_diff(wide.0) <= 1, "{narrow:?} {wide:?}");
+        let again = top(&mut page, 1000.0, vec![]);
+        assert!(again.0.abs_diff(wide.0) <= 1, "{again:?} {wide:?}");
     }
 
     #[test]

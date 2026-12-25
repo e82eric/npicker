@@ -7,7 +7,6 @@
 //! a time, calls [`run_lines`] and publishes to the writer on its own.
 use nfm_egui::OutputWriter;
 use nfm_egui::styled_document::StyledDocument;
-pub use nfm_markdown::Theme;
 pub use nfm_preview_command::CommandSpec;
 pub use nfm_preview_command::Stream;
 use nfm_preview_command::run_streaming;
@@ -36,23 +35,13 @@ pub enum Format {
 /// they arrive. A program that cannot start, or fails, says so at the end
 /// of the text. `writer` is finished when the program is.
 pub fn run(spec: CommandSpec, writer: OutputWriter, format: Format) -> std::io::Result<()> {
-    run_with(spec, writer, format, Theme::default())
-}
-
-/// As [`run`], with markdown laid out as `theme` says.
-pub fn run_with(
-    spec: CommandSpec,
-    writer: OutputWriter,
-    format: Format,
-    theme: Theme,
-) -> std::io::Result<()> {
     let stopped = Arc::new(AtomicBool::new(false));
     let flag = stopped.clone();
     writer.on_close(move || flag.store(true, Ordering::Release));
     std::thread::Builder::new()
         .name("nfm-output".into())
         .spawn(move || {
-            let mut printed = Printed::new(writer.clone(), format, theme);
+            let mut printed = Printed::new(writer.clone(), format);
             let result = run_streaming(
                 &spec,
                 || stopped.load(Ordering::Acquire),
@@ -191,18 +180,16 @@ struct Printed {
     /// What the page itself says after it.
     notes: Vec<String>,
     format: Format,
-    theme: Theme,
     shown: Option<Instant>,
     full: bool,
 }
 impl Printed {
-    fn new(writer: OutputWriter, format: Format, theme: Theme) -> Self {
+    fn new(writer: OutputWriter, format: Format) -> Self {
         Self {
             writer,
             bytes: Vec::new(),
             notes: Vec::new(),
             format,
-            theme,
             shown: None,
             full: false,
         }
@@ -230,28 +217,14 @@ impl Printed {
     }
     fn publish(&mut self) {
         self.shown = Some(Instant::now());
-        self.writer.publish(document_with(
-            self.format,
-            &self.theme,
-            &self.bytes,
-            &self.notes,
-        ));
+        self.writer
+            .publish(document(self.format, &self.bytes, &self.notes));
     }
 }
 
 /// `text` as a document in `format`, followed by `notes`: lines of the
 /// page's own, dimmed, such as how the program ended.
 pub fn document(format: Format, text: &[u8], notes: &[String]) -> Arc<StyledDocument> {
-    document_with(format, &Theme::default(), text, notes)
-}
-
-/// As [`document`], with markdown laid out as `theme` says.
-pub fn document_with(
-    format: Format,
-    theme: &Theme,
-    text: &[u8],
-    notes: &[String],
-) -> Arc<StyledDocument> {
     match format {
         Format::Text => {
             let mut bytes = text.to_vec();
@@ -268,7 +241,10 @@ pub fn document_with(
         }
         Format::Markdown => {
             let mut writer = nfm_markdown::DocumentWriter::default();
-            writer.markdown(&String::from_utf8_lossy(text), theme);
+            writer.markdown(
+                &String::from_utf8_lossy(text),
+                &nfm_markdown::Theme::default(),
+            );
             let dim = nfm_egui::styled_document::Style {
                 flags: nfm_markdown::FAINT,
                 ..Default::default()

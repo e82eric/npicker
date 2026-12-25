@@ -875,6 +875,15 @@ mod tests {
         assert_eq!(first, "34 ");
     }
 
+    /// All of a pane whose page has `size` points of room.
+    fn whole_pane(at: egui::Pos2, size: Vec2) -> crate::Placement {
+        use crate::picker::{PANEL_FRAME_HEIGHT, PANEL_FRAME_WIDTH};
+        let frame = vec2(PANEL_FRAME_WIDTH, PANEL_FRAME_HEIGHT);
+        let mut placement = crate::Placement::new(Rect::from_min_size(at, size + frame));
+        placement.position = crate::Position::FullPane;
+        placement
+    }
+
     /// At a scale that is no whole number a cell of whole pixels is not a
     /// whole number of points, and a pane of exactly so many cells has them
     /// all, wherever it is.
@@ -891,26 +900,26 @@ mod tests {
                     appearance.typography.cell_width = width / scale;
                     appearance.typography.page_row_height = Some(height / scale);
                     let writer = OutputWriter::new();
-                    let text = "x".repeat(1000) + &"\ny".repeat(100);
+                    let text = "y\n".repeat(100) + &"x".repeat(119 * 20);
                     writer.publish(crate::styled_document::StyledDocument::from_text(&text));
-                    let config = OutputConfig {
-                        from_start: true,
-                        ..Default::default()
-                    };
-                    let mut output = Output::new("scaled", config, writer);
+                    let mut output = Output::new("scaled", OutputConfig::default(), writer);
                     let painter = Rc::new(Fake::default());
                     output.set_page_painter(Some(painter.clone()));
                     let at = pos2(317.0 / scale, 203.0 / scale);
                     let size = vec2(columns as f32 * width, 17.0 * height) / scale;
-                    let mut frame = ctx.run_ui(Default::default(), |ui| {
-                        let at = Rect::from_min_size(at, size);
-                        output.paint_in(ui, at, &appearance, true, true);
-                    });
-                    frame.textures_delta.clear();
+                    let placement = whole_pane(at, size);
+                    // The scale is that of the frame after it was set.
+                    for _ in 0..2 {
+                        let mut frame = ctx.run_ui(Default::default(), |ui| {
+                            output.show(ui.ctx(), placement, &appearance, false);
+                        });
+                        frame.textures_delta.clear();
+                    }
                     let asked = painter.asked.borrow();
                     let (rect, page) = asked.last().unwrap();
                     let what = format!("{columns} cells of {width} at {scale}");
                     assert_eq!((page.columns, page.rows), (columns, 17), "{what}");
+                    // It shows its end, where the last row may not be full.
                     let full = |cell: &PreviewCell| cell.text == "x";
                     assert!(page.cells[..columns].iter().all(full), "{what}");
                     // The host draws it in as many whole pixels.
@@ -940,11 +949,7 @@ mod tests {
         writer.publish(crate::styled_document::StyledDocument::from_text(
             "one\ntwo\nthree",
         ));
-        let config = OutputConfig {
-            from_start: true,
-            ..Default::default()
-        };
-        let mut output = Output::new("host", config, writer);
+        let mut output = Output::new("host", OutputConfig::default(), writer);
         let painter = Rc::new(Fake::default());
         output.set_page_painter(Some(painter.clone()));
         let draw = |keys: &[(Key, bool)], output: &mut Output| {
@@ -962,10 +967,9 @@ mod tests {
                 events: events.collect(),
                 ..Default::default()
             };
-            let at = rect(10.0, 10.0, 407.0, 200.0);
+            let placement = whole_pane(pos2(10.0, 10.0), vec2(407.0, 200.0));
             let mut frame = ctx.run_ui(input, |ui| {
-                output.keys_in(&ctx, at, &appearance());
-                output.paint_in(ui, at, &appearance(), true, true);
+                output.show(ui.ctx(), placement, &appearance(), false);
             });
             frame.textures_delta.clear();
             frame
@@ -976,13 +980,13 @@ mod tests {
         // No text of egui's is drawn, nor when lines are selected.
         assert!(!draw(&[], &mut output));
         assert!(painter.asked.borrow().last().unwrap().1.marks.is_empty());
-        assert!(!draw(&[(Key::V, true), (Key::J, false)], &mut output));
+        assert!(!draw(&[(Key::V, true), (Key::K, false)], &mut output));
         let (at, page) = painter.asked.borrow().last().unwrap().clone();
         // Its rows are marked to the pane's edge, past the last column.
         assert_eq!((page.columns, page.size[0], at.width()), (40, 407, 407.0));
         let selected = Paint::Color(appearance().palette.preview_selection_background);
         let past = |y| Mark { at: [400, y], size: [7, 20], paint: selected.clone() };
-        assert_eq!(page.marks, [past(0), past(20)]);
+        assert_eq!(page.marks, [past(20), past(40)]);
         assert_eq!(
             page.cells[..3]
                 .iter()
