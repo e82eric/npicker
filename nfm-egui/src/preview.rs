@@ -1,6 +1,6 @@
 use crate::preview_copy::GutterNumber;
 use crate::styled_document::{DocumentLayout, StyledDocument};
-use crate::{Appearance, GridPage, PagePainter, Selection, page_painter};
+use crate::{Appearance, GridPage, PagePainter, Selection, page_painter, preview_copy};
 use crossbeam_channel::{Sender, bounded};
 use egui::{Color32, Context};
 use std::borrow::Cow;
@@ -409,6 +409,13 @@ pub(crate) fn paint_page(
         let Preview::Grid { columns, cells, .. } = preview.into_owned() else {
             unreachable!("it is a grid");
         };
+        // The host draws all it is given, and a line that is not wrapped may
+        // go on past what a graphics card can draw. The last column may be
+        // seen in part.
+        let room = (ui.available_width() / typography.cell_width.max(1.0)).ceil();
+        let shown = columns.min(room.max(1.0) as usize);
+        let cells = preview_copy::cut(cells, columns, 0, shown);
+        let columns = shown;
         let mut page = GridPage {
             columns,
             rows,

@@ -2431,7 +2431,7 @@ fn widen(
     widened
 }
 /// The `visible` columns from `left` on of a page of `columns`.
-fn cut(cells: Vec<preview::PreviewCell>, columns: usize, left: usize, visible: usize) -> Vec<preview::PreviewCell> {
+pub(crate) fn cut(cells: Vec<preview::PreviewCell>, columns: usize, left: usize, visible: usize) -> Vec<preview::PreviewCell> {
     if (left, visible) == (0, columns) {
         return cells;
     }

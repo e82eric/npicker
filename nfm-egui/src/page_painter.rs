@@ -260,6 +260,31 @@ mod tests {
             (palette.background, palette.text)
         );
     }
+    /// A line that is not wrapped may be wider than any frame can be.
+    #[test]
+    fn a_host_is_given_no_more_columns_than_are_seen() {
+        let columns = 5000;
+        let cells = (0..columns * 3).map(|at| PreviewCell { text: (at % columns % 10).to_string(), ..Default::default() });
+        let page = Preview::Grid { columns, cells: cells.collect(), total_rows: 3, lines: None };
+        // Ten are in the pane, whose text is right of the numbers.
+        let gutter = Gutter { columns: 4, numbers: Vec::new() };
+        for (gutter, leading) in [(None, 0), (Some(gutter), 4)] {
+            let page = asked(gutter, &page, 1.0);
+            assert_eq!((page.leading, page.columns, page.size), (leading, leading + 10, [(leading as u32 + 10) * 10, 60]));
+            for row in page.cells.chunks(page.columns) {
+                let text: String = row[leading..].iter().map(|cell| cell.text.as_str()).collect();
+                assert_eq!(text, "0123456789");
+            }
+        }
+        // Drawn without the host after all, it is the same.
+        let leaves = Fake { leaves: true, ..Default::default() };
+        let texts = |painter| {
+            let (shapes, next) = draw(&page, pos2(0.0, 0.0), 1.0, painter);
+            (shapes.iter().filter(|(_, shape)| matches!(shape, Shape::Text(_))).count(), next)
+        };
+        assert!(texts(Some(&leaves)).0 > 0);
+        assert_eq!(texts(Some(&leaves)).1, texts(None).1);
+    }
 
     #[test]
     fn a_selection_is_in_all_the_whole_cells_of_the_pane_at_any_scale() {
