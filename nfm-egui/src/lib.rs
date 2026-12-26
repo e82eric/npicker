@@ -32,7 +32,7 @@ pub use nfm_search_core::{fuzzy_search_session::SearchSnapshotProvider, store::I
 pub use output::{
     OUTPUT_FRAME_HEIGHT, Output, OutputConfig, OutputEvent, OutputWriter,
 };
-pub use page_painter::{GridPage, Mark, PagePainter, Picture};
+pub use page_painter::{GridPage, PagePainter};
 pub use pages::{Outcome, PageStack};
 pub use picker::{
     CommandScope, Layout, Picker, PickerAction, PickerBinding, PickerCommand, PickerConfig,

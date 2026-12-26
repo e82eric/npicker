@@ -1094,7 +1094,6 @@ mod yank_paint_tests {
             _ => None,
         });
         let page = host.0.borrow().last().unwrap().clone();
-        assert!(page.marks.is_empty());
         let rows: Vec<String> = page
             .cells
             .chunks(page.columns)
