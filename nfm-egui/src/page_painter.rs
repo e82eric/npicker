@@ -3,8 +3,8 @@
 //!
 //! The page is a preview's or an output page's. Everything marked in its text,
 //! the cursor, a selection, matches and labels, is in its cells when the host
-//! is given it, and all else that shows is in its [`Mark`]s: nothing is drawn
-//! here beside it or over it.
+//! is given it, and a picture is a [`Mark`] of it: nothing is drawn here beside
+//! it or over it.
 use crate::preview::{Gutter, PreviewCell, PreviewImage};
 use egui::{Color32, Rect, Vec2, vec2};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,7 +25,7 @@ pub trait PagePainter {
 /// A page as it is drawn, with everything marked in it.
 ///
 /// Its first columns can have the numbers of its lines. The rest is the text. A
-/// picture's preview has no cells, and the picture for a mark.
+/// picture's preview has no cells, and one mark.
 ///
 /// From the bottom up: what is behind the cells, the marks, and what is in the
 /// cells.
@@ -51,7 +51,7 @@ pub struct GridPage {
     pub marks: Vec<Mark>,
 }
 
-/// A rectangle of a page that is not of its cells.
+/// A picture in a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     /// Its left and top, in pixels from the page's. It can reach past any side
@@ -59,15 +59,8 @@ pub struct Mark {
     pub at: [i32; 2],
     /// Its width and height in pixels.
     pub size: [u32; 2],
-    pub paint: Paint,
-}
-
-/// What a [`Mark`] is filled with.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Paint {
-    Color(Color32),
-    /// All of a picture, stretched where it is of another size.
-    Picture(Arc<Picture>),
+    /// All of it is drawn, stretched where it is of another size.
+    pub picture: Arc<Picture>,
 }
 
 /// The pixels of a picture. They never change.
@@ -209,35 +202,17 @@ impl GridPage {
             x += 1;
         }
     }
-    /// Work out the marks. `fills` are placed from the top left of the text.
-    fn mark(&mut self, scale: f32, fills: &[(Rect, Color32)]) {
-        let pixel = |points: f32| (points * scale).round() as i32;
-        let left = self.leading as i32 * pixel(self.cell.x);
-        // The cells have it behind them as far as there are any.
-        let right = self.columns as i32 * pixel(self.cell.x);
-        let marks = fills.iter().filter_map(|(rect, color)| {
-            let at = [(left + pixel(rect.left())).max(right), pixel(rect.top())];
-            let size = [left + pixel(rect.right()) - at[0], pixel(rect.bottom()) - at[1]];
-            let paint = Paint::Color(self.background.blend(*color));
-            let shown = size[0] > 0 && size[1] > 0;
-            shown.then(|| Mark { at, size: size.map(|side| side as u32), paint })
-        });
-        self.marks = marks.collect();
-    }
 }
 
-/// Have `painter` draw `page` where `ui` is, with `fills` behind its cells,
-/// placed from the top left of its text. It takes the room it takes when it is
-/// drawn without a host. The cells of the text are given back, with nothing
+/// Have `painter` draw `page` where `ui` is. It takes the room it takes when it
+/// is drawn without a host. The cells of the text are given back, with nothing
 /// drawn and no room taken, if the host leaves it.
 pub(crate) fn paint(
     ui: &mut egui::Ui,
     painter: &dyn PagePainter,
     mut page: GridPage,
-    fills: &[(Rect, Color32)],
 ) -> Result<(), Vec<PreviewCell>> {
     let place = Place::of(ui, &mut page);
-    page.mark(ui.ctx().pixels_per_point(), fills);
     let page = Arc::new(page);
     if place.paint(ui, painter, &page) {
         return Ok(());
@@ -269,7 +244,7 @@ pub(crate) fn paint_picture(
             [room[0] / 2.0 + size.x * side, room[1] / 2.0 + size.y * side].map(|at| at.round() as i32)
         });
         let size = [0, 1].map(|i| (to[i] - from[i]).max(1) as u32);
-        page.marks = vec![Mark { at: from, size, paint: Paint::Picture(image.picture().clone()) }];
+        page.marks = vec![Mark { at: from, size, picture: image.picture().clone() }];
     }
     place.paint(ui, painter, &Arc::new(page))
 }
@@ -329,7 +304,6 @@ mod tests {
     use std::cell::RefCell;
 
     const GRID: Color32 = Color32::from_rgb(1, 2, 3);
-    const FILL: Color32 = Color32::from_rgb(4, 5, 6);
     /// As wide and as tall as a cell is in these tests.
     const CELL: Vec2 = vec2(10.0, 20.0);
 
@@ -372,19 +346,6 @@ mod tests {
         let (_, asked) = painter.asked.borrow().last().unwrap().clone();
         asked
     }
-    /// What each mark is, and its left, top, width and height.
-    fn marks(page: &GridPage) -> Vec<(&'static str, [i32; 4])> {
-        let mark = |mark: &Mark| {
-            let what = match &mark.paint {
-                Paint::Picture(_) => "picture",
-                Paint::Color(FILL) => "fill",
-                Paint::Color(_) => "other",
-            };
-            let [width, height] = mark.size.map(|side| side as i32);
-            (what, [mark.at[0], mark.at[1], width, height])
-        };
-        page.marks.iter().map(mark).collect()
-    }
     /// The rows of the text, without the blanks after them.
     fn rows(page: &GridPage) -> Vec<String> {
         let text = |row: &[PreviewCell]| -> String {
@@ -421,13 +382,9 @@ mod tests {
             let room = Rect::from_min_size(at, vec2(100.0, 200.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let fills = vec![(
-                    Rect::from_min_size(pos2(0.0, 20.0), vec2(100.0, 20.0)),
-                    FILL,
-                )];
                 let painter = painter.map(|painter| painter as &dyn PagePainter);
                 let (page, gutter) = (Cow::Borrowed(page), gutter.clone());
-                preview::paint_page(ui, page, fills, &appearance(), 3, gutter, painter);
+                preview::paint_page(ui, page, &appearance(), 3, gutter, painter);
                 next = ui.cursor().min;
             });
         });
@@ -467,15 +424,18 @@ mod tests {
             (page.background, page.foreground),
             (palette.background, palette.text)
         );
-        // The rest of it is behind the cells.
-        assert_eq!(marks(&page), [("fill", [80, 20, 20, 20])]);
+        assert!(page.marks.is_empty());
     }
 
     #[test]
-    fn marks_are_on_the_pixels_of_the_cells_at_any_scale() {
-        // The cells are 10 by 20 pixels at each of them.
+    fn a_selection_is_in_all_the_whole_cells_of_the_pane_at_any_scale() {
+        use crate::copy_mode::{CellPosition, VisualMode};
+        // The cells are 10 by 20 pixels at each of them, and there are 7 more.
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let page = page("a");
+            let text = Preview::Text("a\nb".into());
+            let mut copy = crate::preview_copy::PreviewCopyMode::text(&text, 0, 3).unwrap();
+            copy.mode.toggle_visual(VisualMode::Linewise);
+            copy.mode.cursor = CellPosition { x: 0, y: 1 };
             let painter = Fake::default();
             let ctx = Context::default();
             ctx.set_pixels_per_point(scale);
@@ -486,16 +446,18 @@ mod tests {
                 let mut frame = ctx.run_ui(Default::default(), |ui| {
                     let room = Rect::from_min_size(pos2(8.0, 4.0), vec2(107.0, 200.0) / scale);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                        let row = pos2(0.0, 20.0 / scale);
-                        let fills = vec![(Rect::from_min_size(row, vec2(107.0, 20.0) / scale), FILL)];
-                        preview::paint_page(ui, Cow::Borrowed(&page), fills, &appearance, 3, None, Some(&painter));
+                        copy.paint_layers(ui, &appearance, 3, true, None, Some(&painter));
                     });
                 });
                 frame.textures_delta.clear();
             }
             let (_, page) = painter.asked.borrow().last().unwrap().clone();
-            assert_eq!(page.size, [107, 60], "{scale}");
-            assert_eq!(marks(&page), [("fill", [80, 20, 27, 20])], "{scale}");
+            assert_eq!((page.size, page.columns, page.cells.len()), ([107, 60], 10, 20), "{scale}");
+            assert!(page.marks.is_empty());
+            let selected = appearance.palette.preview_selection_background;
+            // But for the cursor, which is on the second row.
+            let all = |cells: &[PreviewCell]| cells.iter().all(|cell| cell.background == selected);
+            assert!(all(&page.cells[..10]) && all(&page.cells[11..]), "{scale}");
         }
     }
 
@@ -518,7 +480,7 @@ mod tests {
                 assert_eq!(page.columns as u32, page.size[0] / cell);
                 assert_eq!(page.size, [100.0, 60.0].map(|side: f32| (side * scale).round() as u32));
                 assert!((rect.size() - vec2(100.0, 60.0)).length() < 0.01);
-                let [Mark { at, size, paint: Paint::Picture(picture) }] = &page.marks[..] else {
+                let [Mark { at, size, picture }] = &page.marks[..] else {
                     panic!("{:?}", page.marks)
                 };
                 assert_eq!(picture, image.picture());
@@ -537,7 +499,7 @@ mod tests {
             let ctx = Context::default();
             let mut frame = ctx.run_ui(Default::default(), |ui| {
                 let painter = painter.map(|painter| painter as &dyn PagePainter);
-                preview::paint_page(ui, Cow::Borrowed(&page), Vec::new(), &appearance(), 3, None, painter);
+                preview::paint_page(ui, Cow::Borrowed(&page), &appearance(), 3, None, painter);
             });
             let textures = frame.textures_delta.set.len();
             frame.textures_delta.clear();
@@ -559,7 +521,7 @@ mod tests {
     fn what_is_said_is_in_as_many_rows_as_there_are() {
         let said = |text: &str| {
             let mut page = GridPage { columns: 6, rows: 2, ..Default::default() };
-            page.say(text, FILL);
+            page.say(text, Color32::RED);
             assert_eq!(page.cells.len(), 12);
             rows(&page)
         };
@@ -622,11 +584,7 @@ mod tests {
         let (shapes, next) = draw_beside(Some(gutter(4)), &page, at, 1.0, Some(&painter));
         assert_eq!(seen(&shapes), [("grid", rect(10.0, 0.0, 140.0, 60.0))]);
         assert_eq!(next, draw(&page, at, 1.0, None).1);
-        // All but the cells is where it is without numbers.
-        let without = marks(&asked(None, &page, 1.0));
-        let asked = self::asked(Some(gutter(4)), &page, 1.0);
-        let moved = marks(&asked).into_iter().map(|(what, [x, y, w, h])| (what, [x - 40, y, w, h]));
-        assert_eq!(moved.collect::<Vec<_>>(), without);
+        let asked = asked(Some(gutter(4)), &page, 1.0);
         assert_eq!((asked.columns, asked.leading, asked.cells.len()), (12, 4, 36));
         let rows: Vec<String> = asked
             .cells
@@ -771,11 +729,16 @@ mod tests {
         assert!(painter.asked.borrow().last().unwrap().1.marks.is_empty());
         assert!(!draw(&[(Key::V, true), (Key::K, false)], &mut output));
         let (at, page) = painter.asked.borrow().last().unwrap().clone();
-        // Its rows are marked to the pane's edge, past the last column.
+        // Its rows are marked to the last cell, and what is past that is not.
         assert_eq!((page.columns, page.size[0], at.width()), (40, 407, 407.0));
-        let selected = Paint::Color(appearance().palette.preview_selection_background);
-        let past = |y| Mark { at: [400, y], size: [7, 20], paint: selected.clone() };
-        assert_eq!(page.marks, [past(20), past(40)]);
+        assert!(page.marks.is_empty());
+        let palette = appearance().palette;
+        let marked = |row: &[PreviewCell]| {
+            let of = |color| row.iter().filter(|cell| cell.background == color).count();
+            [of(palette.preview_selection_background), of(palette.accent)]
+        };
+        let marked: Vec<_> = page.cells.chunks(40).map(marked).collect();
+        assert_eq!(marked[..3], [[0, 0], [39, 1], [40, 0]]);
         assert_eq!(
             page.cells[..3]
                 .iter()

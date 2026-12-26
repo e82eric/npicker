@@ -405,17 +405,15 @@ impl<T> Drop for PreviewWorker<T> {
 /// Paint a page as it is without a host that paints pages.
 #[cfg(test)]
 pub(crate) fn paint(ui: &mut egui::Ui, preview: &Preview, appearance: &Appearance, rows: usize) {
-    paint_page(ui, Cow::Borrowed(preview), Vec::new(), appearance, rows, None, None);
+    paint_page(ui, Cow::Borrowed(preview), appearance, rows, None, None);
 }
 
 /// Paint a page. Text never reaches here: the worker pages it as a grid.
-/// `fills` are behind its cells, from its top left. Its line numbers, if it
-/// has any, go in `gutter`, left of where it is painted. `painter` is the
-/// host's, if it paints the cells of this page.
+/// Its line numbers, if it has any, go in `gutter`, left of where it is
+/// painted. `painter` is the host's, if it paints the cells of this page.
 pub(crate) fn paint_page(
     ui: &mut egui::Ui,
     preview: Cow<'_, Preview>,
-    fills: Vec<(egui::Rect, Color32)>,
     appearance: &Appearance,
     rows: usize,
     gutter: Option<Gutter>,
@@ -442,8 +440,8 @@ pub(crate) fn paint_page(
         if let Some(gutter) = &gutter {
             page.number(gutter, &appearance.palette);
         }
-        if let Err(cells) = page_painter::paint(ui, painter, page, &fills) {
-            paint_grid(ui, columns, &cells, &fills, appearance, rows);
+        if let Err(cells) = page_painter::paint(ui, painter, page) {
+            paint_grid(ui, columns, &cells, appearance, rows);
             if let Some(gutter) = &gutter {
                 gutter.paint(ui, start, appearance);
             }
@@ -477,7 +475,7 @@ pub(crate) fn paint_page(
             );
         }
         Preview::Grid { columns, cells, .. } => {
-            paint_grid(ui, *columns, cells, &fills, appearance, rows);
+            paint_grid(ui, *columns, cells, appearance, rows);
         }
     }
     if let Some(gutter) = &gutter {
@@ -531,7 +529,6 @@ fn paint_grid(
     ui: &mut egui::Ui,
     columns: usize,
     cells: &[PreviewCell],
-    fills: &[(egui::Rect, Color32)],
     appearance: &Appearance,
     rows: usize,
 ) {
@@ -548,18 +545,11 @@ fn paint_grid(
         let scale = ui.ctx().pixels_per_point().max(0.01);
         origin = ((origin.to_vec2() * scale).round() / scale).to_pos2();
     }
-    let pane = egui::vec2(ui.available_width(), rows as f32 * row_height);
-    let pane = egui::Rect::from_min_size(origin, pane).intersect(ui.clip_rect());
-    for (rect, color) in fills {
-        ui.painter()
-            .with_clip_rect(pane)
-            .rect_filled(rect.translate(origin.to_vec2()), 0.0, *color);
-    }
     for (y, row) in cells.chunks(columns).take(rows).enumerate() {
         let size = egui::vec2(ui.available_width(), row_height);
         ui.allocate_exact_size(size, egui::Sense::hover());
         // Not where egui has it, which rounds the height of every row: after
-        // some of them they would not be where the fills are.
+        // some of them they would not be beside their numbers.
         let top = origin + egui::vec2(0.0, y as f32 * row_height);
         let rect = egui::Rect::from_min_size(top, size);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));

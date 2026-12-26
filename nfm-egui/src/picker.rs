@@ -2405,7 +2405,7 @@ where
             Some(Ok(document)) => {
                 self.preview_rendered = true;
                 let (document, painter) = (Cow::Borrowed(document), self.page_painter.as_deref());
-                preview::paint_page(ui, document, Vec::new(), appearance, rows, gutter, painter);
+                preview::paint_page(ui, document, appearance, rows, gutter, painter);
             }
             Some(Err(error)) => {
                 ui.colored_label(appearance.palette.error, error);

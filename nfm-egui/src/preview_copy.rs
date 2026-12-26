@@ -870,7 +870,7 @@ mod yank_paint_tests {
                         .shapes
                         .iter()
                         .filter_map(|shape| match &shape.shape {
-                            egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                            egui::Shape::Text(text) if !text.galley.text().trim().is_empty() => {
                                 Some((text.galley.text().to_owned(), text.pos, text.galley.size()))
                             }
                             _ => None,
@@ -1037,122 +1037,159 @@ mod yank_paint_tests {
         );
     }
 
-    #[test]
-    fn linewise_selection_fills_viewport_without_copying_padding() {
+    /// How wide the pane of these is, in cells and in points: some are left.
+    const PANE: (usize, f32) = (10, 87.0);
+
+    /// Keeps the pages it is asked for.
+    #[derive(Default)]
+    struct Host(std::cell::RefCell<Vec<std::sync::Arc<crate::GridPage>>>);
+    impl PagePainter for Host {
+        fn paint(
+            &self,
+            _: &Context,
+            _: egui::Rect,
+            page: std::sync::Arc<crate::GridPage>,
+        ) -> Option<egui::Shape> {
+            self.0.borrow_mut().push(page);
+            Some(egui::Shape::Noop)
+        }
+    }
+
+    /// The rows of `copy` in a pane `width` points wide, drawn by a host and by
+    /// egui: `s` where the selection is, `y` the copy flash, `m` a match, `c`
+    /// the cursor. And what was copied.
+    fn marked(copy: &mut PreviewCopyMode, events: &[Event], width: f32) -> (Vec<String>, Option<String>) {
         let ctx = Context::default();
-        let appearance = Appearance::default();
-        for visual in [
-            VisualMode::Linewise,
-            VisualMode::Characterwise,
-            VisualMode::Blockwise,
-        ] {
-            let mut copy =
-                PreviewCopyMode::text(&Preview::Text("one\ntwo\nthree".into()), 0, 4).unwrap();
-            copy.mode.toggle_visual(visual);
-            copy.mode.cursor = CellPosition { x: 0, y: 1 };
-            let mut viewport_width = 0.0;
+        let mut appearance = Appearance::default();
+        appearance.palette.search_match_background = Some(egui::Color32::BLUE);
+        // It has fonts to measure after a frame.
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let cell = egui::vec2(appearance.typography.cell_width, appearance.typography.page_row(&ctx));
+        let letter = |color: egui::Color32| {
+            let palette = &appearance.palette;
+            let kinds = [
+                (palette.preview_selection_background, 's'),
+                (palette.yank_pulse_background(1.0), 'y'),
+                (egui::Color32::BLUE, 'm'),
+                (palette.accent, 'c'),
+            ];
+            kinds.iter().find(|(of, _)| *of == color).map_or('.', |(_, letter)| *letter)
+        };
+        let host = Host::default();
+        let mut draw = |events: &[Event], painter: Option<&dyn PagePainter>| {
+            let mut origin = egui::Pos2::ZERO;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                viewport_width = ui.available_width();
-                copy.paint(ui, &appearance, 4);
+                ui.set_max_width(width);
+                origin = ui.cursor().min;
+                copy.input(ui.ctx(), events, 4);
+                copy.paint_layers(ui, &appearance, 4, true, None, painter);
             });
             output.textures_delta.clear();
-            let full_rows = output.shapes.iter().filter(|shape| matches!(
-                &shape.shape,
-                egui::Shape::Rect(rect) if rect.fill == appearance.palette.preview_selection_background
-                    && (rect.rect.width() - viewport_width).abs() < 0.01
-            )).count();
-            assert_eq!(
-                full_rows,
-                match visual {
-                    VisualMode::Linewise => 2,
-                    VisualMode::Characterwise => 1,
-                    VisualMode::Blockwise => 0,
-                }
-            );
-            if visual == VisualMode::Linewise {
-                let yanked = paint(&ctx, &mut copy, &[key(Key::Y)]);
-                assert_eq!(
-                    yanked
-                        .shapes
-                        .iter()
-                        .filter(|shape| matches!(
-                            &shape.shape,
-                            egui::Shape::Rect(rect) if rect.fill == appearance.palette.yank_pulse_background(1.0)
-                                && (rect.rect.width() - viewport_width).abs() < 0.01
-                        ))
-                        .count(),
-                    2
-                );
-                assert!(
-                    yanked
-                        .platform_output
-                        .commands
-                        .contains(&egui::OutputCommand::CopyText("one\ntwo\n".into()))
-                );
+            (origin, output)
+        };
+        let (_, output) = draw(events, Some(&host));
+        let copied = output.platform_output.commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+        let page = host.0.borrow().last().unwrap().clone();
+        assert!(page.marks.is_empty());
+        let rows: Vec<String> = page
+            .cells
+            .chunks(page.columns)
+            .map(|row| row.iter().map(|cell| letter(cell.background)).collect())
+            .collect();
+
+        let (origin, output) = draw(&[], None);
+        let mut drawn = vec![vec!['.'; page.columns]; rows.len()];
+        for shape in &output.shapes {
+            let egui::Shape::Rect(rect) = &shape.shape else { continue };
+            if letter(rect.fill) == '.' {
+                continue;
             }
+            assert!((rect.rect.width() - cell.x).abs() < 0.01, "a cell and no more");
+            let at = (rect.rect.min - origin) / cell;
+            drawn[at.y.round() as usize][at.x.round() as usize] = letter(rect.fill);
+        }
+        let drawn: Vec<String> = drawn.into_iter().map(|row| row.into_iter().collect()).collect();
+        assert_eq!(drawn, rows, "egui draws the same");
+        (rows, copied)
+    }
+
+    #[test]
+    fn a_selection_reaches_the_last_whole_cell_and_copies_the_text_alone() {
+        let at = |x, y| CellPosition { x, y };
+        let cases = [
+            (
+                VisualMode::Linewise,
+                [at(1, 0), at(0, 1)],
+                ["ssssssssss", "ccssssssss", "..........", ".........."],
+                "one\n猫 b\n",
+            ),
+            (
+                VisualMode::Characterwise,
+                [at(1, 0), at(1, 2)],
+                [".sssssssss", "ssssssssss", "sc........", ".........."],
+                "ne\n猫 b\nth",
+            ),
+            // One row of characters goes no further than its last.
+            (
+                VisualMode::Characterwise,
+                [at(1, 2), at(4, 2)],
+                ["..........", "..........", ".sssc.....", ".........."],
+                "hree",
+            ),
+            (
+                VisualMode::Blockwise,
+                [at(0, 0), at(3, 2)],
+                ["ssss......", "ssss......", "sssc......", ".........."],
+                "one \n猫 b\nthre",
+            ),
+        ];
+        for (visual, [from, to], rows, text) in cases {
+            // Five columns of text in a pane that has ten, and an empty row.
+            let text_of = Preview::Text("one\n猫 b\nthree\n\n".into());
+            let mut copy = PreviewCopyMode::text(&text_of, 0, 4).unwrap();
+            copy.mode.cursor = from;
+            copy.mode.toggle_visual(visual);
+            copy.mode.cursor = to;
+            assert_eq!(marked(&mut copy, &[], PANE.1), (rows.map(String::from).to_vec(), None), "{visual:?}");
+            // The flash is over all of it, the cursor too.
+            let (flash, copied) = marked(&mut copy, &[key(Key::Y)], PANE.1);
+            assert_eq!(flash, rows.map(|row| row.replace(['s', 'c'], "y")), "{visual:?}");
+            assert_eq!(copied.as_deref(), Some(text), "{visual:?}");
+            // There is no cell to go to past the text.
+            assert_eq!((copy.document.columns(), copy.viewport_columns as usize), (5, PANE.0));
         }
     }
 
     #[test]
-    fn multiline_character_selection_extends_first_and_middle_rows_only() {
-        let ctx = Context::default();
-        let appearance = Appearance::default();
+    fn a_selection_reaches_the_edge_of_a_page_that_is_scrolled_sideways() {
         let mut copy =
-            PreviewCopyMode::text(&Preview::Text("one\ntwo\nthree".into()), 0, 4).unwrap();
-        copy.mode.cursor = CellPosition { x: 1, y: 0 };
-        copy.mode.toggle_visual(VisualMode::Characterwise);
-        copy.mode.cursor = CellPosition { x: 1, y: 2 };
-        let mut width = 0.0;
-        let mut origin = egui::Pos2::ZERO;
-        let mut height = 0.0;
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            width = ui.available_width();
-            origin = ui.cursor().min;
-            height = appearance.typography.preview_row_height(ui.ctx());
-            copy.paint(ui, &appearance, 4);
-        });
-        output.textures_delta.clear();
-        let extensions: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect)
-                    if rect.fill == appearance.palette.preview_selection_background
-                        && rect.rect.width() > width / 2.0 =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(extensions.len(), 2);
-        assert!((extensions[0].left() - origin.x - appearance.typography.cell_width).abs() < 0.01);
-        assert!((extensions[0].right() - origin.x - width).abs() < 0.01);
-        assert!((extensions[1].width() - width).abs() < 0.01);
-        assert!((extensions[1].top() - origin.y - height).abs() < 0.01);
-        let yanked = paint(&ctx, &mut copy, &[key(Key::Y)]);
-        let yank_extensions: Vec<_> = yanked
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect)
-                    if rect.fill == appearance.palette.yank_pulse_background(1.0)
-                        && rect.rect.width() > width / 2.0 =>
-                {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(yank_extensions, extensions);
-        assert!(
-            yanked
-                .platform_output
-                .commands
-                .contains(&egui::OutputCommand::CopyText("ne\ntwo\nth".into()))
-        );
+            PreviewCopyMode::text(&Preview::Text("one\nabcdefghi\ntwo".into()), 0, 4).unwrap();
+        copy.mode.cursor = CellPosition { x: 8, y: 1 };
+        copy.mode.toggle_visual(VisualMode::Linewise);
+        // Five cells, which end where the text does.
+        let narrow = marked(&mut copy, &[], 43.0).0;
+        assert_eq!((copy.left, narrow), (4, [".....", "ssssc", "....."].map(String::from).to_vec()));
+        // The pane is wider then, and stays where it was scrolled to.
+        copy.mode.cursor.y = 2;
+        let wide = marked(&mut copy, &[], PANE.1).0;
+        assert_eq!((copy.left, wide), (4, ["..........", "ssssssssss", "sssscsssss"].map(String::from).to_vec()));
+    }
+
+    /// One that goes on in the next row does so there, and is not in the blanks
+    /// of a pane that is wider than its document.
+    #[test]
+    fn a_match_does_not_go_past_the_text() {
+        let mut copy = ansi("abcdefgh", 4);
+        let range = CellRange {
+            start: CellPosition { x: 2, y: 0 },
+            end: CellPosition { x: 1, y: 1 },
+        };
+        copy.mode.adopt_search(1, vec![range]);
+        assert_eq!(marked(&mut copy, &[], PANE.1).0, ["c.mm......", "mm........"]);
     }
 }
 
@@ -1940,7 +1977,7 @@ impl PreviewCopyMode {
             if let Some(document) = self.viewport(rows, appearance) {
                 let document = Cow::Owned(document);
                 let gutter = self.gutter(rows, numbered, decorations);
-                preview::paint_page(ui, document, Vec::new(), appearance, rows, gutter, painter);
+                preview::paint_page(ui, document, appearance, rows, gutter, painter);
             }
             return;
         }
@@ -2036,7 +2073,6 @@ impl PreviewCopyMode {
                     total_rows,
                     lines: None,
                 }),
-                Vec::new(),
                 appearance,
                 rows,
                 self.gutter(rows, numbered, decorations),
@@ -2079,63 +2115,37 @@ impl PreviewCopyMode {
         let selection = self.mode.visual_selection_to(self.mode.cursor, |y| {
             self.document.row(y).map(|row| row.text)
         });
-        let selected = selection.as_ref().map(|s| (s.range, s.rectangle));
-        let yank = self
-            .mode
-            .yank_highlight_range()
-            .map(|range| (range, self.mode.yank_highlight_is_rectangle()));
-        let yank_selection = yank.map(|(range, rectangle)| CopySelection {
+        let yank = self.mode.yank_highlight_range().map(|range| CopySelection {
             range,
-            rectangle,
+            rectangle: self.mode.yank_highlight_is_rectangle(),
             linewise: self.yank_linewise,
             trim: false,
         });
-        // Extend linewise rows and multiline character selections through
-        // unused viewport space without extending the extracted text.
-        let mut fills = Vec::new();
-        for (selection, color) in selection
-            .as_ref()
-            .map(|selection| (selection, appearance.palette.preview_selection_background))
-            .into_iter()
-            .chain(
-                yank_selection
-                    .as_ref()
-                    .map(|selection| (selection, yank_background)),
-            )
-            .filter(|(selection, _)| {
-                selection.linewise
-                    || (!selection.rectangle && selection.range.start.y != selection.range.end.y)
-            })
-        {
-            let row_height = appearance.typography.page_row(ui.ctx());
-            for y in 0..cells.len() / columns {
-                let absolute = self.top + y as u64;
-                if absolute >= selection.range.start.y && absolute <= selection.range.end.y {
-                    // The final characterwise row ends at its selected cell;
-                    // the cell painter already paints that bounded range.
-                    if !selection.linewise && absolute == selection.range.end.y {
-                        continue;
-                    }
-                    let left = if !selection.linewise && absolute == selection.range.start.y {
-                        selection.range.start.x.saturating_sub(self.left) as f32
-                            * appearance.typography.cell_width.max(1.0)
-                    } else {
-                        0.0
-                    }
-                    .min(ui.available_width());
-                    let rect = egui::Rect::from_min_size(
-                        egui::pos2(left, y as f32 * row_height),
-                        egui::vec2(ui.available_width() - left, row_height),
-                    );
-                    fills.push((rect, color));
-                }
-            }
-        }
+        // Rows go on to the edge of the pane, for a selection to be seen that
+        // far. The document has no such cells: they are only painted.
+        let left = self.left as usize;
+        let text_columns = columns;
+        let columns = columns.max(left + width as usize);
+        let blank = preview::PreviewCell {
+            text: " ".into(),
+            foreground: appearance.palette.text,
+            background: appearance.palette.background,
+            ..Default::default()
+        };
+        let mut cells = widen(cells, text_columns, columns, &blank);
         let contains = |range: CellRange, rectangle: bool, x: u32, y: u64| {
             if rectangle {
                 y >= range.start.y && y <= range.end.y && x >= range.start.x && x <= range.end.x
             } else {
                 (y, x) >= (range.start.y, range.start.x) && (y, x) <= (range.end.y, range.end.x)
+            }
+        };
+        // All of each row of a linewise one, whatever its lines have there.
+        let covers = |selection: &CopySelection, x: u32, y: u64| {
+            let CellRange { start, end } = selection.range;
+            match selection.linewise {
+                true => (start.y..=end.y).contains(&y),
+                false => contains(selection.range, selection.rectangle, x, y),
             }
         };
         for (y, row) in cells.chunks_mut(columns).enumerate() {
@@ -2147,7 +2157,7 @@ impl PreviewCopyMode {
                 // Cells before the row's text, such as a hanging indent,
                 // keep what they were drawn with.
                 let first = source.text.columns.first().map_or(0, |x| *x as usize);
-                for cell in row.iter_mut().skip(first) {
+                for cell in row.iter_mut().take(text_columns).skip(first) {
                     cell.text.clear();
                 }
                 for (byte, text) in source.text.text.grapheme_indices(true) {
@@ -2168,16 +2178,15 @@ impl PreviewCopyMode {
                     cell.inverse = false;
                 }
                 let syntax_foreground = cell.foreground;
+                // A match goes on in the next row, and has none of the blanks
+                // between.
+                let matched = |range: &CellRange| {
+                    x < text_columns && contains(*range, false, glyph_x as u32, absolute)
+                };
                 if cell.background == appearance.palette.background {
                     cell.background = egui::Color32::TRANSPARENT;
                 }
-                if self
-                    .pending_search_highlights
-                    .as_deref()
-                    .unwrap_or_else(|| self.mode.search_matches())
-                    .iter()
-                    .any(|range| contains(*range, false, glyph_x as u32, absolute))
-                {
+                if displayed_matches.iter().any(matched) {
                     cell.background = appearance
                         .palette
                         .search_match_background
@@ -2186,22 +2195,21 @@ impl PreviewCopyMode {
                         cell.foreground = text;
                     }
                 }
-                if selected.is_some_and(|(range, rectangle)| {
-                    contains(range, rectangle, glyph_x as u32, absolute)
-                }) {
+                if selection
+                    .as_ref()
+                    .is_some_and(|selection| covers(selection, glyph_x as u32, absolute))
+                {
                     cell.background = appearance.palette.preview_selection_background;
                     cell.foreground = syntax_foreground;
                 }
-                let yanked = yank.is_some_and(|(range, rectangle)| {
-                    contains(range, rectangle, glyph_x as u32, absolute)
-                });
+                let yanked = yank
+                    .as_ref()
+                    .is_some_and(|yank| covers(yank, glyph_x as u32, absolute));
                 if yanked {
                     cell.background = yank_background;
                     cell.foreground = syntax_foreground;
                 }
-                if active_match
-                    .is_some_and(|range| contains(range, false, glyph_x as u32, absolute))
-                {
+                if active_match.as_ref().is_some_and(matched) {
                     cell.background = appearance
                         .palette
                         .search_active_background
@@ -2227,19 +2235,16 @@ impl PreviewCopyMode {
                 }
             }
         }
-        let left = self.left as usize;
-        let visible = (columns.saturating_sub(left)).min(width as usize).max(1);
-        let cells = cut(cells, columns, left, visible);
+        let cells = cut(cells, columns, left, width as usize);
         let start = ui.cursor().min;
         preview::paint_page(
             ui,
             Cow::Owned(Preview::Grid {
-                columns: visible,
+                columns: width as usize,
                 cells,
                 total_rows,
                 lines: None,
             }),
-            fills,
             appearance,
             rows,
             self.gutter(rows, numbered, decorations),
@@ -2285,6 +2290,26 @@ impl PreviewCopyMode {
         );
         painter.galley(pos, galley, appearance.palette.accent);
     }
+}
+/// A page of `columns` with as many `blank` cells after each row as make it
+/// `wide`.
+fn widen(
+    cells: Vec<preview::PreviewCell>,
+    columns: usize,
+    wide: usize,
+    blank: &preview::PreviewCell,
+) -> Vec<preview::PreviewCell> {
+    if wide == columns {
+        return cells;
+    }
+    let rows = cells.len().div_ceil(columns);
+    let mut cells = cells.into_iter();
+    let mut widened = Vec::with_capacity(rows * wide);
+    for row in 1..=rows {
+        widened.extend(cells.by_ref().take(columns));
+        widened.resize(row * wide, blank.clone());
+    }
+    widened
 }
 /// The `visible` columns from `left` on of a page of `columns`.
 fn cut(cells: Vec<preview::PreviewCell>, columns: usize, left: usize, visible: usize) -> Vec<preview::PreviewCell> {
@@ -2479,5 +2504,10 @@ mod cut_tests {
         assert_eq!(seen(0, 3), "abcefg");
         assert_eq!(seen(1, 2), "bcfg");
         assert_eq!(seen(3, 1), "dh");
+        let blank = preview::PreviewCell { text: "_".into(), ..Default::default() };
+        let wide = |wide| -> String {
+            widen(cells.clone(), 4, wide, &blank).into_iter().map(|cell| cell.text).collect()
+        };
+        assert_eq!((wide(4).as_str(), wide(6).as_str()), ("abcdefgh", "abcd__efgh__"));
     }
 }

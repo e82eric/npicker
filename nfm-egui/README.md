@@ -225,10 +225,10 @@ previews and output pages with them: implement `PagePainter` and give one
 to `Picker::set_page_painter` or `Output::set_page_painter`. Each picker and page
 needs its own. `paint` gets a `GridPage` and returns the shape that draws it, such
 as a paint callback. npicker draws nothing beside it. A page is its cells, with
-everything marked in them, and its `marks`: all that is not of cells, as rectangles
-in pixels of a color or a `Picture`, in the order they are drawn, between what is
-behind the cells and their text. A picture's preview is a page with no cells and one
-mark.
+everything marked in them, and its `marks`: each is a `Picture` and where it is, in
+pixels, in the order they are drawn, between what is behind the cells and their
+text. A picture's preview is a page with no cells and one mark. Where a pane is
+wider than its text, a selection goes on in blank cells to the last whole one.
 
 A picture has a number of its own and never changes, so keep what was made of it
 by that. Call `Picture::refuse` for one that cannot be shown: the next page has why
