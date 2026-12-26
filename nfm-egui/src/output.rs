@@ -16,7 +16,7 @@ use crate::picker::{
     panel_style,
 };
 use crate::preview_copy::PreviewCopyMode;
-use crate::styled_document::{DocumentLayout, StyledDocument};
+use crate::styled_document::StyledDocument;
 use crate::{Appearance, Cancellation, PagePainter, Placement};
 use egui::{Context, Event, Id, Key};
 use std::rc::Rc;
@@ -159,7 +159,6 @@ pub struct Output {
     /// What `viewport` was laid out from: the writer's version, and the
     /// pane's columns and rows.
     laid_out: Option<(u64, usize, usize)>,
-    layout: Option<Arc<DocumentLayout>>,
     /// The document's end is in view, so the view moves with it.
     following: bool,
     page_painter: Option<Rc<dyn PagePainter>>,
@@ -177,7 +176,6 @@ impl Output {
             writer,
             viewport: None,
             laid_out: None,
-            layout: None,
             following: true,
             page_painter: None,
         }
@@ -233,30 +231,13 @@ impl Output {
         if self.viewport.as_ref().is_some_and(Self::engaged) {
             return;
         }
-        let before = self.laid_out.replace((version, columns, rows));
+        self.laid_out = Some((version, columns, rows));
         let place = self
             .viewport
             .as_ref()
             .map(|viewport| (viewport.top as usize, viewport.mode.cursor));
         let layout =
             document.and_then(|document| document.layout(columns, &Cancellation::never()).ok());
-        // The same document in a pane of another size: its reader's place
-        // is what is there, whichever row that is now.
-        let same = before.is_some_and(|(laid_out, ..)| laid_out == version);
-        let place = match (place, &self.layout, &layout) {
-            (Some((top, cursor)), Some(before), Some(now)) if same => {
-                let first = CellPosition {
-                    x: 0,
-                    y: top as u64,
-                };
-                Some((
-                    before.cell_in(first, now).y as usize,
-                    before.cell_in(cursor, now),
-                ))
-            }
-            (place, ..) => place,
-        };
-        self.layout = layout.clone();
         let total = layout.as_ref().map_or(0, |layout| layout.total_rows());
         let last_page = total.saturating_sub(rows);
         let top = match place {
@@ -510,34 +491,6 @@ mod tests {
         writer.publish(lines(60));
         draw(&ctx, &mut page, vec![]);
         assert!(page.top() < Some(50), "{:?}", page.top());
-    }
-
-    #[test]
-    fn the_reader_stays_at_the_same_text_when_the_pane_is_of_another_size() {
-        let ctx = Context::default();
-        let (mut page, writer) = page(5);
-        let text: Vec<String> = (0..40).map(|line| format!("{line} {}", "word ".repeat(20))).collect();
-        writer.publish(StyledDocument::from_text(&text.join("\n")));
-        let top = |page: &mut Output, width: f32, events: Vec<Event>| {
-            let input = egui::RawInput { events, ..Default::default() };
-            let frame = ctx.run_ui(input, |ui| {
-                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
-                page.show(ui.ctx(), Placement::new(bounds), &Appearance::default(), false);
-            });
-            frame.drop_without_applying_deltas();
-            let (viewport, layout) = (page.viewport.as_ref().unwrap(), page.layout.as_ref().unwrap());
-            let line = |y| crate::copy_document::CopyDocument::line_number(&**layout, y).unwrap();
-            (line(viewport.top), viewport.rows())
-        };
-        top(&mut page, 1000.0, vec![]);
-        let wide = top(&mut page, 1000.0, vec![key(Key::K); 20]);
-        assert!((10..30).contains(&wide.0), "{wide:?}");
-        let narrow = top(&mut page, 300.0, vec![]);
-        assert!(narrow.1 > wide.1, "its lines wrap there");
-        // But for the margin the cursor keeps.
-        assert!(narrow.0.abs_diff(wide.0) <= 1, "{narrow:?} {wide:?}");
-        let again = top(&mut page, 1000.0, vec![]);
-        assert!(again.0.abs_diff(wide.0) <= 1, "{again:?} {wide:?}");
     }
 
     #[test]

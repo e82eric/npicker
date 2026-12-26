@@ -623,28 +623,6 @@ impl DocumentLayout {
     fn hang_width(&self, row: &LayoutRow) -> usize {
         self.hang_cells(row).len()
     }
-    /// Where `cell` is in `other`, the same document laid out for another
-    /// width: on the row that has what is there.
-    pub(crate) fn cell_in(&self, cell: CellPosition, other: &DocumentLayout) -> CellPosition {
-        let y = (cell.y as usize).min(self.rows.len().saturating_sub(1));
-        let Some(row) = self.rows.get(y) else {
-            return cell;
-        };
-        let line = self.line_rows.partition_point(|&first| first <= y) - 1;
-        // The row's start, exactly, and how far along it, a byte to a cell.
-        let hang = self.hang_width(row);
-        let along = (cell.x as usize).saturating_sub(hang);
-        let byte = (row.start + along).min(row.end) - self.document.lines[line].start;
-        let there = other.cell(Position { line, byte }).unwrap_or(cell);
-        CellPosition {
-            x: if (cell.x as usize) < hang {
-                cell.x
-            } else {
-                there.x
-            },
-            y: there.y,
-        }
-    }
     pub fn cell(&self, position: Position) -> Option<CellPosition> {
         let line = self.document.lines.get(position.line)?;
         let absolute = line.start + position.byte.min(line.len());
@@ -1136,23 +1114,6 @@ mod tests {
                 }],
             )
             .unwrap();
-    }
-    /// A place is on the same text in a layout of another width, whose lines
-    /// wrap elsewhere.
-    #[test]
-    fn a_place_is_the_same_in_a_layout_of_another_width() {
-        let text = |columns| StyledDocument::from_text("a\nfour five six\n\nend").layout(columns, &Cancellation::test()).unwrap();
-        let (wide, narrow) = (text(20), text(5));
-        let moved = |from: &DocumentLayout, to: &DocumentLayout, x, y| {
-            let there = from.cell_in(CellPosition { x, y }, to);
-            (there.x, there.y)
-        };
-        assert_eq!(moved(&wide, &narrow, 0, 0), (0, 0));
-        let (x, y) = moved(&wide, &narrow, 10, 1);
-        let row = narrow.text_row(y).unwrap().unwrap().text;
-        assert_eq!(row.text.as_bytes()[x as usize], b's');
-        assert_eq!(moved(&narrow, &wide, x, y), (10, 1));
-        assert_eq!(moved(&wide, &narrow, 0, 3).1, narrow.total_rows() as u64 - 1);
     }
     #[test]
     fn words_stay_whole_and_later_rows_hang_under_the_first() {
