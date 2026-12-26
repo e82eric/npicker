@@ -262,18 +262,24 @@ mod tests {
     }
     /// A line that is not wrapped may be wider than any frame can be.
     #[test]
-    fn a_host_is_given_no_more_columns_than_are_seen() {
+    fn a_host_is_given_one_column_more_than_are_seen() {
         let columns = 5000;
-        let cells = (0..columns * 3).map(|at| PreviewCell { text: (at % columns % 10).to_string(), ..Default::default() });
+        let text = |x: usize| match x {
+            9 => "猫".to_owned(),
+            10 => String::new(),
+            _ => (x % 10).to_string(),
+        };
+        let cells = (0..columns * 3).map(|at| PreviewCell { text: text(at % columns), ..Default::default() });
         let page = Preview::Grid { columns, cells: cells.collect(), total_rows: 3, lines: None };
-        // Ten are in the pane, whose text is right of the numbers.
+        // Ten are in the pane, whose text is right of the numbers. A character
+        // that begins in the last of them is whole.
         let gutter = Gutter { columns: 4, numbers: Vec::new() };
         for (gutter, leading) in [(None, 0), (Some(gutter), 4)] {
             let page = asked(gutter, &page, 1.0);
-            assert_eq!((page.leading, page.columns, page.size), (leading, leading + 10, [(leading as u32 + 10) * 10, 60]));
+            assert_eq!((page.leading, page.columns, page.size), (leading, leading + 11, [(leading as u32 + 11) * 10, 60]));
             for row in page.cells.chunks(page.columns) {
-                let text: String = row[leading..].iter().map(|cell| cell.text.as_str()).collect();
-                assert_eq!(text, "0123456789");
+                let shown: Vec<_> = row[leading..].iter().map(|cell| cell.text.clone()).collect();
+                assert_eq!(shown, (0..11).map(text).collect::<Vec<_>>());
             }
         }
         // Drawn without the host after all, it is the same.

@@ -411,9 +411,10 @@ pub(crate) fn paint_page(
         };
         // The host draws all it is given, and a line that is not wrapped may
         // go on past what a graphics card can draw. The last column may be
-        // seen in part.
+        // seen in part, and the one after it may have the rest of a character
+        // that is.
         let room = (ui.available_width() / typography.cell_width.max(1.0)).ceil();
-        let shown = columns.min(room.max(1.0) as usize);
+        let shown = columns.min(room.max(1.0) as usize + 1);
         let cells = preview_copy::cut(cells, columns, 0, shown);
         let columns = shown;
         let mut page = GridPage {
