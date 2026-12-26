@@ -265,7 +265,11 @@ impl TextDocument {
             }
             // Padding width differs between worker pages and CopyDocument pages.
             // Highlight only actual line cells so switching pages cannot flash.
-            line.resize(columns, PreviewCell::default());
+            let blank = PreviewCell {
+                text: " ".into(),
+                ..Default::default()
+            };
+            line.resize(columns, blank);
             cells.extend(line);
         }
         Preview::Grid {
@@ -858,6 +862,8 @@ mod tests {
                             PreviewCell::default().background
                         }
                     );
+                    // Empty is only the rest of the wide character.
+                    assert_eq!(cell.text.is_empty(), index == 1, "{index}");
                 }
             }
         }

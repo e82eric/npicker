@@ -1037,6 +1037,9 @@ mod yank_paint_tests {
         );
     }
 
+    /// What is behind the text of a line that a file's preview is about.
+    const HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(75, 65, 40);
+
     /// How wide the pane of these is, in cells and in points: some are left.
     const PANE: (usize, f32) = (10, 87.0);
 
@@ -1057,8 +1060,14 @@ mod yank_paint_tests {
 
     /// The rows of `copy` in a pane `width` points wide, drawn by a host and by
     /// egui: `s` where the selection is, `y` the copy flash, `m` a match, `c`
-    /// the cursor. And what was copied.
-    fn marked(copy: &mut PreviewCopyMode, events: &[Event], width: f32) -> (Vec<String>, Option<String>) {
+    /// the cursor, `h` a highlighted line. And what was copied. The numbers of
+    /// its lines take `leading` columns, beside that width.
+    fn marked(
+        copy: &mut PreviewCopyMode,
+        events: &[Event],
+        width: f32,
+        leading: usize,
+    ) -> (Vec<String>, Option<String>) {
         let ctx = Context::default();
         let mut appearance = Appearance::default();
         appearance.palette.search_match_background = Some(egui::Color32::BLUE);
@@ -1072,36 +1081,51 @@ mod yank_paint_tests {
                 (palette.yank_pulse_background(1.0), 'y'),
                 (egui::Color32::BLUE, 'm'),
                 (palette.accent, 'c'),
+                (HIGHLIGHT, 'h'),
             ];
             kinds.iter().find(|(of, _)| *of == color).map_or('.', |(_, letter)| *letter)
         };
         let host = Host::default();
-        let mut draw = |events: &[Event], painter: Option<&dyn PagePainter>| {
+        let numbered = (leading > 0).then_some((crate::PreviewLineNumbers::Absolute, leading));
+        let draw = |copy: &mut PreviewCopyMode, events: &[Event], painter: Option<&dyn PagePainter>| {
             let mut origin = egui::Pos2::ZERO;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_max_width(width);
                 origin = ui.cursor().min;
                 copy.input(ui.ctx(), events, 4);
-                copy.paint_layers(ui, &appearance, 4, true, None, painter);
+                copy.paint_layers(ui, &appearance, 4, true, numbered, painter);
             });
             output.textures_delta.clear();
             (origin, output)
         };
-        let (_, output) = draw(events, Some(&host));
+        let (_, output) = draw(copy, events, Some(&host));
         let copied = output.platform_output.commands.iter().find_map(|command| match command {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
             _ => None,
         });
         let page = host.0.borrow().last().unwrap().clone();
-        let rows: Vec<String> = page
-            .cells
-            .chunks(page.columns)
-            .map(|row| row.iter().map(|cell| letter(cell.background)).collect())
-            .collect();
+        assert_eq!(page.leading, leading);
+        let mut rows = Vec::new();
+        for row in page.cells.chunks(page.columns) {
+            let (numbers, text) = row.split_at(leading);
+            let plain = |cell: &preview::PreviewCell| cell.background == appearance.palette.background;
+            assert!(numbers.iter().all(plain), "a number is never marked");
+            for (x, cell) in text.iter().enumerate().filter(|(_, cell)| cell.text.is_empty()) {
+                assert_eq!(unicode_width::UnicodeWidthStr::width(text[x - 1].text.as_str()), 2, "{cell:?} is not the rest of a character");
+            }
+            rows.push(text.iter().map(|cell| letter(cell.background)).collect::<String>());
+        }
 
-        let (origin, output) = draw(&[], None);
-        let mut drawn = vec![vec!['.'; page.columns]; rows.len()];
+        // The flash is as it is at first, however long it took to come here.
+        if let Some(range) = copy.mode.yank_highlight_range() {
+            match copy.mode.yank_highlight_is_rectangle() {
+                true => copy.mode.highlight_rectangle_yank(range, Instant::now()),
+                false => copy.mode.highlight_yank(range, Instant::now()),
+            }
+        }
+        let (origin, output) = draw(copy, &[], None);
+        let mut drawn = vec![vec!['.'; page.columns - leading]; rows.len()];
         for shape in &output.shapes {
             let egui::Shape::Rect(rect) = &shape.shape else { continue };
             if letter(rect.fill) == '.' {
@@ -1109,6 +1133,7 @@ mod yank_paint_tests {
             }
             assert!((rect.rect.width() - cell.x).abs() < 0.01, "a cell and no more");
             let at = (rect.rect.min - origin) / cell;
+            assert!(at.x > -0.5, "a number is never marked");
             drawn[at.y.round() as usize][at.x.round() as usize] = letter(rect.fill);
         }
         let drawn: Vec<String> = drawn.into_iter().map(|row| row.into_iter().collect()).collect();
@@ -1146,20 +1171,111 @@ mod yank_paint_tests {
                 "one \n猫 b\nthre",
             ),
         ];
-        for (visual, [from, to], rows, text) in cases {
+        let cases = cases.into_iter().flat_map(|case| [(0, case), (4, case)]);
+        for (leading, (visual, [from, to], rows, text)) in cases {
             // Five columns of text in a pane that has ten, and an empty row.
             let text_of = Preview::Text("one\n猫 b\nthree\n\n".into());
             let mut copy = PreviewCopyMode::text(&text_of, 0, 4).unwrap();
             copy.mode.cursor = from;
             copy.mode.toggle_visual(visual);
             copy.mode.cursor = to;
-            assert_eq!(marked(&mut copy, &[], PANE.1), (rows.map(String::from).to_vec(), None), "{visual:?}");
+            assert_eq!(marked(&mut copy, &[], PANE.1, leading), (rows.map(String::from).to_vec(), None), "{visual:?}");
             // The flash is over all of it, the cursor too.
-            let (flash, copied) = marked(&mut copy, &[key(Key::Y)], PANE.1);
+            let (flash, copied) = marked(&mut copy, &[key(Key::Y)], PANE.1, leading);
             assert_eq!(flash, rows.map(|row| row.replace(['s', 'c'], "y")), "{visual:?}");
             assert_eq!(copied.as_deref(), Some(text), "{visual:?}");
             // There is no cell to go to past the text.
             assert_eq!((copy.document.columns(), copy.viewport_columns as usize), (5, PANE.0));
+        }
+    }
+
+    /// A document as a file's is: its rows are as long as their lines, the cells
+    /// after them are not the text's, and one line has a background of its own.
+    #[test]
+    fn a_selection_in_a_file_ends_with_its_last_character() {
+        use crate::copy_document::{CopyDocument, DocumentMetadata, DocumentRow};
+        struct File(PinnedDocument);
+        impl File {
+            fn length(&self, y: u64) -> usize {
+                let row = self.0.row(y).unwrap();
+                row.text.text.trim_end().chars().count()
+            }
+        }
+        impl CopyDocument for File {
+            fn metadata(&self) -> Result<DocumentMetadata, String> {
+                Ok(self.0.metadata)
+            }
+            fn text_row(&self, y: u64) -> Result<Option<DocumentRow>, String> {
+                Ok(self.0.row(y).map(|mut row| {
+                    row.text.text.truncate(row.text.text.trim_end().len());
+                    row.text.columns.truncate(row.text.text.len());
+                    row.widths.truncate(self.length(y));
+                    row
+                }))
+            }
+            fn resolve_cell(&self, mut cell: CellPosition, _: bool) -> Result<CellPosition, String> {
+                cell.x = cell.x.min(self.length(cell.y).saturating_sub(1) as u32);
+                Ok(cell)
+            }
+            fn selection_text(&self, selection: &CopySelection) -> Result<String, String> {
+                self.0.selection_text(selection).ok_or("selection".into())
+            }
+            fn viewport(&self, top: u64, rows: usize, appearance: &Appearance) -> Result<Preview, String> {
+                let mut page = self.0.grid(top, rows, appearance).ok_or("viewport")?;
+                if let Preview::Grid { cells, .. } = &mut page
+                    && top == 0
+                {
+                    cells[..self.length(0)].iter_mut().for_each(|cell| cell.background = HIGHLIGHT);
+                }
+                Ok(page)
+            }
+            fn line_number(&self, row: u64) -> Option<u64> {
+                self.0.handle.line_number(row)
+            }
+        }
+        let at = |x, y| CellPosition { x, y };
+        let cases = [
+            (None, [at(3, 0), at(3, 0)], ["hhhc......", "..........", ".........."], None),
+            (
+                Some(VisualMode::Characterwise),
+                [at(1, 0), at(3, 0)],
+                ["hssc......", "..........", ".........."],
+                Some("b é"),
+            ),
+            (
+                Some(VisualMode::Characterwise),
+                [at(3, 0), at(0, 2)],
+                ["hhhsssssss", "ssssssssss", "c........."],
+                Some("é\nlonger 1\n│"),
+            ),
+            (
+                Some(VisualMode::Linewise),
+                [at(3, 0), at(3, 0)],
+                ["ssscssssss", "..........", ".........."],
+                Some("ab é\n"),
+            ),
+            (
+                Some(VisualMode::Blockwise),
+                [at(1, 0), at(3, 1)],
+                ["hsss......", ".ssc......", ".........."],
+                Some("b é\nong"),
+            ),
+        ];
+        for (visual, [from, to], rows, text) in cases {
+            let document = PreviewCopyMode::text(&Preview::Text("ab é\nlonger 1\n│".into()), 0, 4);
+            let file = std::sync::Arc::new(File(document.unwrap().document));
+            let mut copy = PreviewCopyMode::host(file, 0, 4).unwrap();
+            copy.mode.cursor = from;
+            if let Some(visual) = visual {
+                copy.mode.toggle_visual(visual);
+            }
+            copy.mode.cursor = to;
+            assert_eq!(marked(&mut copy, &[], PANE.1, 0), (rows.map(String::from).to_vec(), None), "{visual:?}");
+            if visual.is_some() {
+                let (flash, copied) = marked(&mut copy, &[key(Key::Y)], PANE.1, 0);
+                assert_eq!(flash, rows.map(|row| row.replace(['s', 'c'], "y")), "{visual:?}");
+                assert_eq!(copied.as_deref(), text, "{visual:?}");
+            }
         }
     }
 
@@ -1170,11 +1286,11 @@ mod yank_paint_tests {
         copy.mode.cursor = CellPosition { x: 8, y: 1 };
         copy.mode.toggle_visual(VisualMode::Linewise);
         // Five cells, which end where the text does.
-        let narrow = marked(&mut copy, &[], 43.0).0;
+        let narrow = marked(&mut copy, &[], 43.0, 0).0;
         assert_eq!((copy.left, narrow), (4, [".....", "ssssc", "....."].map(String::from).to_vec()));
         // The pane is wider then, and stays where it was scrolled to.
         copy.mode.cursor.y = 2;
-        let wide = marked(&mut copy, &[], PANE.1).0;
+        let wide = marked(&mut copy, &[], PANE.1, 0).0;
         assert_eq!((copy.left, wide), (4, ["..........", "ssssssssss", "sssscsssss"].map(String::from).to_vec()));
     }
 
@@ -1188,7 +1304,7 @@ mod yank_paint_tests {
             end: CellPosition { x: 1, y: 1 },
         };
         copy.mode.adopt_search(1, vec![range]);
-        assert_eq!(marked(&mut copy, &[], PANE.1).0, ["c.mm......", "mm........"]);
+        assert_eq!(marked(&mut copy, &[], PANE.1, 0).0, ["c.mm......", "mm........"]);
     }
 }
 
@@ -2156,8 +2272,12 @@ impl PreviewCopyMode {
                 // Cells before the row's text, such as a hanging indent,
                 // keep what they were drawn with.
                 let first = source.text.columns.first().map_or(0, |x| *x as usize);
-                for cell in row.iter_mut().take(text_columns).skip(first) {
+                for (x, cell) in row.iter_mut().enumerate().take(text_columns).skip(first) {
                     cell.text.clear();
+                    // Only the rest of a wide character is empty.
+                    if source.widths.get(x) != Some(&0) {
+                        cell.text.push(' ');
+                    }
                 }
                 for (byte, text) in source.text.text.grapheme_indices(true) {
                     if let Some(cell) = row.get_mut(source.text.columns[byte] as usize) {

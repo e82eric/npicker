@@ -11,6 +11,8 @@ use std::sync::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewCell {
+    /// Empty in a cell that has the rest of a wide character, and only there: a
+    /// cell with nothing in it has a space.
     pub text: String,
     pub foreground: Color32,
     pub background: Color32,
