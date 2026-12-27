@@ -4756,3 +4756,224 @@ mod tests {
 }
 
 pub use crate::document_search::search_regex;
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_scrolled_by_control_alone() {
+        let scroll = |letter, modifiers| copy_scroll_direction(Key::Letter(letter), modifiers);
+        assert_eq!(scroll('E', Modifiers::CTRL), Some(true));
+        assert_eq!(scroll('Y', Modifiers::CTRL), Some(false));
+        assert_eq!(scroll('U', Modifiers::CTRL), None);
+        for held in [
+            Modifiers { shift: true, ..Modifiers::CTRL },
+            Modifiers { alt: true, ..Modifiers::CTRL },
+            Modifiers { mac_cmd: true, ..Modifiers::CTRL },
+            Modifiers::NONE,
+        ] {
+            assert_eq!((scroll('E', held), scroll('Y', held)), (None, None));
+        }
+    }
+
+    #[test]
+    fn viewport_position_keys_require_unmodified_z_suffixes() {
+        for (key, position) in [
+            (Key::Letter('T'), ViewportPosition::Top),
+            (Key::Letter('Z'), ViewportPosition::Center),
+            (Key::Letter('B'), ViewportPosition::Bottom),
+        ] {
+            assert_eq!(
+                copy_viewport_position_key(key, Modifiers::NONE),
+                Some(position)
+            );
+            assert_eq!(copy_viewport_position_key(key, Modifiers::CTRL), None);
+            assert_eq!(
+                copy_viewport_position_key(key, Modifiers::SHIFT),
+                None
+            );
+        }
+        assert_eq!(
+            copy_viewport_position_key(Key::Letter('W'), Modifiers::NONE),
+            None
+        );
+    }
+
+    #[test]
+    fn yank_text_object_keys_include_shifted_big_words_and_delimiters() {
+        let shift = Modifiers::SHIFT;
+        assert!(matches!(
+            copy_text_object_key(Key::Letter('W'), shift),
+            Some(CopyTextObject::Word(true))
+        ));
+        assert!(matches!(
+            copy_text_object_key(Key::Letter('W'), Modifiers::NONE),
+            Some(CopyTextObject::Word(false))
+        ));
+        assert!(matches!(
+            copy_text_object_key(Key::Quote, shift),
+            Some(CopyTextObject::Quote('"'))
+        ));
+        assert!(matches!(
+            copy_text_object_key(Key::OpenCurlyBracket, shift),
+            Some(CopyTextObject::Delimiter('{', '}'))
+        ));
+        // A terminal registers `c` for commands; there is no built-in for it.
+        assert!(copy_text_object_key(Key::Letter('C'), Modifiers::NONE).is_none());
+    }
+
+    #[test]
+    fn viewport_and_page_keys_respect_modifiers() {
+        let shift = Modifiers::SHIFT;
+        let ctrl = Modifiers::CTRL;
+        assert!(matches!(
+            copy_motion(Key::Letter('H'), shift),
+            Some(Motion::ViewportTop)
+        ));
+        assert!(matches!(
+            copy_motion(Key::Letter('M'), shift),
+            Some(Motion::ViewportMiddle)
+        ));
+        assert!(matches!(
+            copy_motion(Key::Letter('L'), shift),
+            Some(Motion::ViewportBottom)
+        ));
+        assert!(matches!(
+            copy_motion(Key::PageUp, Modifiers::NONE),
+            Some(Motion::PageUp)
+        ));
+        assert!(matches!(
+            copy_motion(Key::PageDown, Modifiers::NONE),
+            Some(Motion::PageDown)
+        ));
+        assert!(matches!(
+            copy_motion(Key::Letter('U'), ctrl),
+            Some(Motion::HalfPageUp)
+        ));
+        assert!(matches!(
+            copy_motion(Key::Letter('D'), ctrl),
+            Some(Motion::HalfPageDown)
+        ));
+        assert!(copy_motion(Key::Letter('H'), ctrl).is_none());
+    }
+
+    #[test]
+    fn text_motion_keys_are_copy_mode_only() {
+        let shift = Modifiers::SHIFT;
+        assert_eq!(
+            copy_motion(Key::Digit(6), shift),
+            Some(Motion::FirstNonblank)
+        );
+        assert_eq!(
+            copy_motion(Key::Digit(4), shift),
+            Some(Motion::LastNonblank)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('W'), Modifiers::NONE),
+            Some(Motion::ForwardWord)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('B'), Modifiers::NONE),
+            Some(Motion::BackwardWord)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('E'), Modifiers::NONE),
+            Some(Motion::ForwardWordEnd)
+        );
+        assert_eq!(
+            copy_motion(Key::Digit(0), Modifiers::NONE),
+            Some(Motion::RowStart)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('W'), shift),
+            Some(Motion::ForwardBigWord)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('B'), shift),
+            Some(Motion::BackwardBigWord)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('E'), shift),
+            Some(Motion::ForwardBigWordEnd)
+        );
+        assert_eq!(
+            copy_motion(Key::Letter('G'), shift),
+            Some(Motion::ScrollbackBottom)
+        );
+        assert_eq!(
+            copy_motion(Key::Digit(5), shift),
+            Some(Motion::MatchingBracket)
+        );
+        assert_eq!(
+            copy_jump_prefix(Key::Letter('F'), Modifiers::NONE),
+            Some((true, false))
+        );
+        assert_eq!(copy_jump_prefix(Key::Letter('F'), shift), Some((false, false)));
+        assert_eq!(
+            copy_jump_prefix(Key::Letter('T'), Modifiers::NONE),
+            Some((true, true))
+        );
+        assert_eq!(copy_jump_prefix(Key::Letter('T'), shift), Some((false, true)));
+    }
+
+    #[test]
+    fn gg_prefix_moves_to_scrollback_top_and_other_keys_cancel_it() {
+        let mut mode = CopyMode::default();
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('G'), Modifiers::NONE),
+            None
+        );
+        assert!(mode.pending_g);
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('G'), Modifiers::NONE),
+            Some(Motion::ScrollbackTop)
+        );
+        assert!(!mode.pending_g);
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('G'), Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('H'), Modifiers::NONE),
+            Some(Motion::Left)
+        );
+        assert!(!mode.pending_g);
+    }
+
+    #[test]
+    fn next_copy_motions_and_digits_have_distinct_bindings() {
+        let shift = Modifiers::SHIFT;
+        assert_eq!(copy_digit(Key::Digit(0)), Some(0));
+        assert_eq!(copy_digit(Key::Digit(9)), Some(9));
+        assert_eq!(
+            copy_motion(Key::Plus, Modifiers::NONE),
+            Some(Motion::NextLineNonblank)
+        );
+        assert_eq!(
+            copy_motion(Key::Minus, Modifiers::NONE),
+            Some(Motion::PreviousLineNonblank)
+        );
+        assert_eq!(
+            copy_motion(Key::Minus, shift),
+            Some(Motion::LineNonblank)
+        );
+        let mut mode = CopyMode::default();
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('G'), Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('E'), Modifiers::NONE),
+            Some(Motion::PreviousWordEnd)
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('G'), Modifiers::NONE),
+            None
+        );
+        assert_eq!(
+            copy_motion_with_prefix(&mut mode, Key::Letter('E'), shift),
+            Some(Motion::PreviousBigWordEnd)
+        );
+    }
+}
