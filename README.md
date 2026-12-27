@@ -7,6 +7,7 @@ supply the stores, search, pickers and previews.
 | Crate | Purpose |
 |---|---|
 | [`nfm-egui`](nfm-egui/README.md) | The embedded picker control: search UI, previews, copy mode and ANSI parsing |
+| `nfm-copy-mode` | Copy mode without a window: its keys, motions, selections and search |
 | `nfm-search-core` | Compact UTF-8 item stores, published snapshots and parallel fuzzy search |
 | `nfm-file-system` | Background filesystem walker and its search store |
 | [`nfm-picker-sources`](nfm-picker-sources/README.md) | Shared picker item sources and command sources |

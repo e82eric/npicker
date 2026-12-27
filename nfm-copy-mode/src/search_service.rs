@@ -41,8 +41,8 @@ pub trait SearchDocument: Send + Sync + 'static {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::search_service::SearchDocument;
-    /// use nfm_egui::copy_mode::CellPosition;
+    /// use nfm_copy_mode::search_service::SearchDocument;
+    /// use nfm_copy_mode::copy_mode::CellPosition;
     /// struct Greeting;
     /// impl SearchDocument for Greeting {
     ///     fn visit_text(&self, visitor: &mut dyn FnMut(&[u8], &[CellPosition], bool) -> Result<(), String>, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
@@ -98,8 +98,8 @@ impl SearchTicket {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::search_service::{SearchDocument, SearchService};
-    /// # use nfm_egui::copy_mode::CellPosition;
+    /// # use nfm_copy_mode::search_service::{SearchDocument, SearchService};
+    /// # use nfm_copy_mode::copy_mode::CellPosition;
     /// # use std::sync::Arc;
     /// # struct Text;
     /// # impl SearchDocument for Text {
@@ -169,9 +169,9 @@ impl SearchService {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::search_service::SearchService;
-    /// let context = nfm_egui::egui::Context::default();
-    /// let mut service = SearchService::new(move || context.request_repaint());
+    /// use nfm_copy_mode::search_service::SearchService;
+    /// let window = std::thread::current();
+    /// let mut service = SearchService::new(move || window.unpark());
     /// assert!(service.take_latest_result()?.is_none());
     /// # Ok::<(), String>(())
     /// ```
@@ -200,7 +200,7 @@ impl SearchService {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::{search_service::SearchService, document_search::SearchLimits};
+    /// use nfm_copy_mode::{search_service::SearchService, document_search::SearchLimits};
     /// let mut service = SearchService::new(|| {});
     /// service.set_limits(SearchLimits { line_bytes: 1024 * 1024, matches: 10_000 });
     /// ```
@@ -272,8 +272,8 @@ impl SearchService {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::search_service::{SearchDocument, SearchService};
-    /// # use nfm_egui::copy_mode::CellPosition;
+    /// # use nfm_copy_mode::search_service::{SearchDocument, SearchService};
+    /// # use nfm_copy_mode::copy_mode::CellPosition;
     /// # use std::sync::Arc;
     /// # struct Text;
     /// # impl SearchDocument for Text {
@@ -329,8 +329,8 @@ impl SearchService {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::search_service::{SearchDocument, SearchService};
-    /// # use nfm_egui::copy_mode::CellPosition;
+    /// # use nfm_copy_mode::search_service::{SearchDocument, SearchService};
+    /// # use nfm_copy_mode::copy_mode::CellPosition;
     /// # use std::sync::Arc;
     /// # struct Text;
     /// # impl SearchDocument for Text {
@@ -371,8 +371,8 @@ impl SearchService {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::search_service::{SearchDocument, SearchService};
-    /// # use nfm_egui::copy_mode::CellPosition;
+    /// # use nfm_copy_mode::search_service::{SearchDocument, SearchService};
+    /// # use nfm_copy_mode::copy_mode::CellPosition;
     /// # use std::sync::Arc;
     /// # struct Text;
     /// # impl SearchDocument for Text {
@@ -419,8 +419,8 @@ impl SearchService {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::search_service::{SearchDocument, SearchService};
-    /// # use nfm_egui::copy_mode::CellPosition;
+    /// # use nfm_copy_mode::search_service::{SearchDocument, SearchService};
+    /// # use nfm_copy_mode::copy_mode::CellPosition;
     /// # use std::sync::Arc;
     /// # struct Text;
     /// # impl SearchDocument for Text {
@@ -500,8 +500,8 @@ impl Drop for SearchService {
 /// # Example
 ///
 /// ```rust
-/// # use nfm_egui::search_service::{SearchDocument, SearchService};
-/// # use nfm_egui::copy_mode::CellPosition;
+/// # use nfm_copy_mode::search_service::{SearchDocument, SearchService};
+/// # use nfm_copy_mode::copy_mode::CellPosition;
 /// # use std::sync::Arc;
 /// # struct Text;
 /// # impl SearchDocument for Text {
@@ -511,7 +511,7 @@ impl Drop for SearchService {
 /// #     }
 /// # }
 /// # let document: Arc<dyn SearchDocument> = Arc::new(Text);
-/// use nfm_egui::search_service::search_document;
+/// use nfm_copy_mode::search_service::search_document;
 /// let matches = search_document(document.as_ref(), "CAT", false, Default::default(), &|| false)?;
 /// assert_eq!(matches[0].start, CellPosition { x: 0, y: 0 });
 /// assert_eq!(matches[0].end, CellPosition { x: 2, y: 0 });

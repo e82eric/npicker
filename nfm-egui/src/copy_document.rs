@@ -1,6 +1,7 @@
 //! Host-backed immutable documents for preview copy mode.
 use crate::copy_mode::{CellPosition, CopySelection, TextRow};
 use crate::{Appearance, Preview};
+use nfm_copy_mode::copy_controller::CopyNavigationDocument;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentMetadata {
@@ -40,5 +41,17 @@ pub trait CopyDocument: Send + Sync + 'static {
     /// giving results in the same frame. Only small in-memory documents should.
     fn search_synchronously(&self) -> bool {
         false
+    }
+}
+
+impl CopyNavigationDocument for dyn CopyDocument {
+    fn text_row(&self, row: u64) -> Result<Option<TextRow>, String> {
+        CopyDocument::text_row(self, row).map(|row| row.map(|row| row.text))
+    }
+    fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String> {
+        CopyDocument::resolve_cell(self, cell, right)
+    }
+    fn selection_text(&self, selection: &CopySelection) -> Result<String, String> {
+        CopyDocument::selection_text(self, selection)
     }
 }

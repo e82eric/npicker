@@ -1,0 +1,11 @@
+[package]
+name = "nfm-copy-mode"
+version = "0.1.0"
+edition = "2024"
+description = "Copy mode over rows of text, without a window: keys in, positions out"
+
+[dependencies]
+regex = "1.13"
+serde = { version = "1", features = ["derive"] }
+unicode-segmentation = "1.13"
+unicode-width = "0.2.2"

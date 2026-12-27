@@ -1401,6 +1401,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfm-copy-mode"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "nfm-egui"
 version = "0.1.0"
 dependencies = [
@@ -1409,6 +1419,7 @@ dependencies = [
  "egui",
  "egui_glow",
  "glow",
+ "nfm-copy-mode",
  "nfm-picker-sources",
  "nfm-preview-command",
  "nfm_search_core",

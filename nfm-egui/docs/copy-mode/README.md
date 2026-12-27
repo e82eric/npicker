@@ -164,11 +164,11 @@ The lower-level `CopyMode` remains available for custom integrations.
 
 1. Capture an immutable document and call `CopyMode::start` with its revision and
    physical viewport. Keep that mode alive for the session.
-2. Supply a `CopyDocument`, which automatically implements
-   `CopyNavigationDocument`, or a synchronous borrowed navigation adapter.
+2. Supply a `dyn CopyDocument`, which implements `CopyNavigationDocument`, or a
+   synchronous borrowed navigation adapter.
 3. Call `mode.begin_input_batch()` once per batch, then create a short-lived
    controller with the mode, document and current `View` for each event. Call
-   `input`; `execute` also accepts a decoded `CopyAction` for binding overrides.
+   `input` with what `keys::typed` makes of it; `execute` also accepts a decoded `CopyAction` for binding overrides.
 4. Apply `CopyUpdate::viewport_top` together with cursor/selection decorations,
    honor `changed` and `repaint_after`, and process its host effects before the
    next event. `CopyText` already contains extracted text and yank metadata;
@@ -189,6 +189,7 @@ use nfm_egui::copy_controller::{CopyController, CopyUpdate};
 use nfm_egui::copy_document::CopyDocument;
 use nfm_egui::copy_mode::{CopyMode, View};
 use nfm_egui::egui::Event;
+use nfm_egui::keys;
 
 fn handle_event(
     mode: &mut CopyMode,
@@ -196,7 +197,10 @@ fn handle_event(
     view: View,
     event: &Event,
 ) -> Result<CopyUpdate, String> {
-    CopyController::new(mode, document, view).input(event)
+    match keys::typed(event) {
+        Some(typed) => CopyController::new(mode, document, view).input(&typed),
+        None => Ok(CopyUpdate::default()),
+    }
 }
 ```
 
@@ -205,6 +209,9 @@ does not send borrowed native pointers to workers, access the system clipboard,
 or draw UI. Hosts retain their search prompt widgets, native snapshot lifecycle,
 quick-select rendering and application actions; matching and worker execution
 remain in the shared `SearchService`.
+
+All of it is in the crate `nfm-copy-mode`, which knows neither egui nor a window,
+for a host that runs copy mode where it has none.
 
 ### Using the lower-level engine
 

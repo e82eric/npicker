@@ -3,12 +3,10 @@
 //! See the crate README for the embedding and lifetime contracts.
 mod ansi;
 mod appearance;
-pub mod copy_controller;
 pub mod copy_document;
-pub mod copy_mode;
-pub mod document_search;
 pub mod fed;
 pub mod icons;
+pub mod keys;
 mod output;
 mod page_painter;
 mod pages;
@@ -21,12 +19,14 @@ mod query_box;
 pub mod quick_select;
 #[cfg(feature = "opengl")]
 pub mod renderer;
-pub mod search_service;
 mod session;
 pub mod shared;
 
 pub use appearance::{Appearance, FontFace, Palette, Typography};
 pub use egui;
+#[doc = include_str!("../docs/copy-mode/README.md")]
+pub use nfm_copy_mode::copy_mode;
+pub use nfm_copy_mode::{copy_controller, document_search, search_service};
 pub use nfm_search_core::search::SearchSortMode;
 pub use nfm_search_core::{fuzzy_search_session::SearchSnapshotProvider, store::ItemsSource};
 pub use output::{

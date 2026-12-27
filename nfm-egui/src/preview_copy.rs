@@ -1966,7 +1966,10 @@ impl PreviewCopyMode {
                     CopyAction::Yank(YankCommand::Lines(1))
                 }
             } else {
-                self.mode.input(event)
+                match crate::keys::typed(event) {
+                    Some(typed) => self.mode.input(&typed),
+                    None => CopyAction::None,
+                }
             };
             let view = self.view(rows);
             let update = match crate::copy_controller::CopyController::new(

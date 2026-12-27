@@ -68,7 +68,7 @@ impl LineScanner {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::document_search::{LineScanner, search_regex};
+    /// use nfm_copy_mode::document_search::{LineScanner, search_regex};
     /// let scanner = LineScanner::new(search_regex("cat", false)?);
     /// assert!(scanner.matches().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -83,7 +83,7 @@ impl LineScanner {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::document_search::{LineScanner, SearchLimits, search_regex};
+    /// use nfm_copy_mode::document_search::{LineScanner, SearchLimits, search_regex};
     /// let scanner = LineScanner::with_limits(search_regex("cat", false)?, SearchLimits { line_bytes: 128, matches: 10 });
     /// assert!(scanner.matches().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -111,8 +111,8 @@ impl LineScanner {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::document_search::{LineScanner, search_regex};
-    /// use nfm_egui::copy_mode::CellPosition;
+    /// use nfm_copy_mode::document_search::{LineScanner, search_regex};
+    /// use nfm_copy_mode::copy_mode::CellPosition;
     /// let mut scanner = LineScanner::new(search_regex("é", false)?);
     /// let cell = CellPosition { x: 3, y: 2 };
     /// scanner.feed(&[0xc3], [cell], &|| false)?;
@@ -158,8 +158,8 @@ impl LineScanner {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::document_search::{LineScanner, search_regex};
-    /// use nfm_egui::copy_mode::CellPosition;
+    /// use nfm_copy_mode::document_search::{LineScanner, search_regex};
+    /// use nfm_copy_mode::copy_mode::CellPosition;
     /// let mut scanner = LineScanner::new(search_regex("a.*b", true)?);
     /// scanner.feed(b"a", [CellPosition { x: 0, y: 0 }], &|| false)?;
     /// scanner.finish_line(&|| false)?; // A hard break prevents a match across rows.
@@ -199,8 +199,8 @@ impl LineScanner {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::document_search::{LineScanner, search_regex};
-    /// use nfm_egui::copy_mode::CellPosition;
+    /// use nfm_copy_mode::document_search::{LineScanner, search_regex};
+    /// use nfm_copy_mode::copy_mode::CellPosition;
     /// let mut scanner = LineScanner::new(search_regex("a", false)?);
     /// scanner.feed(b"a", [CellPosition { x: 0, y: 0 }], &|| false)?;
     /// assert!(scanner.matches().is_empty());
@@ -219,8 +219,8 @@ impl LineScanner {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::document_search::{LineScanner, search_regex};
-    /// use nfm_egui::copy_mode::CellPosition;
+    /// use nfm_copy_mode::document_search::{LineScanner, search_regex};
+    /// use nfm_copy_mode::copy_mode::CellPosition;
     /// let mut scanner = LineScanner::new(search_regex("a", false)?);
     /// for y in [0, 2] {
     ///     scanner.feed(b"a", [CellPosition { x: 0, y }], &|| false)?;
@@ -247,9 +247,9 @@ impl LineScanner {
 /// # Example
 ///
 /// ```rust
-/// # use nfm_egui::copy_mode::{CellPosition, CellRange};
+/// # use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
 /// # let matches: Vec<_> = [8, 4, 0].into_iter().map(|x| CellRange { start: CellPosition { x, y: 0 }, end: CellPosition { x, y: 0 } }).collect();
-/// use nfm_egui::document_search::initial_match_index;
+/// use nfm_copy_mode::document_search::initial_match_index;
 /// assert_eq!(initial_match_index(&matches, Some(CellPosition { x: 4, y: 0 }), true), Some(0));
 /// assert_eq!(initial_match_index(&matches, None, false), Some(0));
 /// ```
@@ -273,7 +273,7 @@ pub fn initial_match_index(
 /// # Example
 ///
 /// ```rust
-/// use nfm_egui::document_search::navigate_match_index;
+/// use nfm_copy_mode::document_search::navigate_match_index;
 /// assert_eq!(navigate_match_index(Some(0), 3, true), Some(2));
 /// assert_eq!(navigate_match_index(Some(2), 3, false), Some(0));
 /// assert_eq!(navigate_match_index(None, 0, false), None);
@@ -305,9 +305,9 @@ pub fn navigate_match_index(
 /// # Example
 ///
 /// ```rust
-/// # use nfm_egui::copy_mode::{CellPosition, CellRange};
+/// # use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
 /// # let matches: Vec<_> = [8, 4, 0].into_iter().map(|x| CellRange { start: CellPosition { x, y: 0 }, end: CellPosition { x, y: 0 } }).collect();
-/// use nfm_egui::document_search::next_match_cell;
+/// use nfm_copy_mode::document_search::next_match_cell;
 /// let cursor = CellPosition { x: 4, y: 0 };
 /// assert_eq!(next_match_cell(&matches, cursor, true, 1), Some(CellPosition { x: 8, y: 0 }));
 /// assert_eq!(next_match_cell(&matches, cursor, true, 2), Some(CellPosition { x: 0, y: 0 }));
@@ -347,7 +347,7 @@ pub fn next_match_cell(
 /// # Example
 ///
 /// ```rust
-/// use nfm_egui::document_search::search_regex;
+/// use nfm_copy_mode::document_search::search_regex;
 /// assert!(search_regex("a.b", false)?.is_match("A.B"));
 /// assert!(!search_regex("a.b", false)?.is_match("axb"));
 /// assert!(!search_regex("cat", true)?.is_match("CAT"));
@@ -391,9 +391,9 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::copy_mode::{CellPosition, CellRange};
+    /// # use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
     /// # let matches: Vec<_> = [8, 4, 0].into_iter().map(|x| CellRange { start: CellPosition { x, y: 0 }, end: CellPosition { x, y: 0 } }).collect();
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// session.adopt_search(5, matches);
     /// assert_eq!(session.search_matches().len(), 3);
@@ -416,7 +416,7 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// session.begin_search(9, true, 1);
     /// assert!(session.search_accepts_result(9));
@@ -440,7 +440,7 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// session.begin_search(9, true, 1);
     /// session.cancel_pending_search();
@@ -458,7 +458,7 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// session.begin_search(9, true, 1);
     /// assert!(session.search_accepts_result(9));
@@ -475,9 +475,9 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::copy_mode::{CellPosition, CellRange};
+    /// # use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
     /// # let matches: Vec<_> = [8, 4, 0].into_iter().map(|x| CellRange { start: CellPosition { x, y: 0 }, end: CellPosition { x, y: 0 } }).collect();
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// session.adopt_search(2, matches);
     /// assert_eq!(session.search_matches()[0].start.x, 8);
@@ -495,9 +495,9 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::copy_mode::{CellPosition, CellRange};
+    /// # use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
     /// # let matches: Vec<_> = [8, 4, 0].into_iter().map(|x| CellRange { start: CellPosition { x, y: 0 }, end: CellPosition { x, y: 0 } }).collect();
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// let cursor = CellPosition { x: 4, y: 0 };
     /// session.begin_search(9, true, 1);
@@ -533,9 +533,9 @@ impl SearchSession {
     /// # Example
     ///
     /// ```rust
-    /// # use nfm_egui::copy_mode::{CellPosition, CellRange};
+    /// # use nfm_copy_mode::copy_mode::{CellPosition, CellRange};
     /// # let matches: Vec<_> = [8, 4, 0].into_iter().map(|x| CellRange { start: CellPosition { x, y: 0 }, end: CellPosition { x, y: 0 } }).collect();
-    /// # use nfm_egui::document_search::SearchSession;
+    /// # use nfm_copy_mode::document_search::SearchSession;
     /// # let mut session = SearchSession::default();
     /// let cursor = CellPosition { x: 4, y: 0 };
     /// session.begin_search(9, true, 1);

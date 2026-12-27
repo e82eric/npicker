@@ -6,6 +6,7 @@ members = [
     "nfm-window-egui",
     "nfm-picker-sources",
     "nfm-search-core",
+    "nfm-copy-mode",
     "nfm-egui",
     "nfm-egui-demo",
     "nfm-cli",

@@ -57,14 +57,7 @@ pub struct Hint {
     pub label: String,
 }
 
-#[derive(Clone, Copy, Default)]
-pub enum Purpose {
-    #[default]
-    Navigate,
-    YankLines {
-        origin: SnapshotCell,
-    },
-}
+pub use crate::copy_controller::Purpose;
 
 pub struct QuickSelect {
     pub generation: u64,

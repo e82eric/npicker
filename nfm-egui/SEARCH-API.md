@@ -19,17 +19,17 @@ nfm-egui/Cargo.toml --no-deps`, or read the source docs linked below.
 
 ## Method reference
 
-See [search_service.rs](src/search_service.rs) for `visit_text`, `cancellation`,
+See [search_service.rs](../nfm-copy-mode/src/search_service.rs) for `visit_text`, `cancellation`,
 `new`, `set_limits`, `submit`, `cancel`, `cancel_and_wait`, `take_latest_result`,
 and synchronous `search_document`.
 
-See [document_search.rs](src/document_search.rs) for scanner `new`, `with_limits`,
+See [document_search.rs](../nfm-copy-mode/src/document_search.rs) for scanner `new`, `with_limits`,
 `feed`, `finish_line`, `matches`, and `finish`; helpers `search_regex`,
 `initial_match_index`, `navigate_match_index`, and `next_match_cell`; and session
 `adopt_search`, `begin_search`, `cancel_pending_search`, `search_accepts_result`,
 `search_matches`, `finish_search`, and `navigate_search`.
 
-See [copy_mode.rs](src/copy_mode.rs) for the corresponding copy-mode delegates.
+See [copy_mode.rs](../nfm-copy-mode/src/copy_mode.rs) for the corresponding copy-mode delegates.
 
 ## End-to-end host flow
 

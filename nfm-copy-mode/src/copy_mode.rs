@@ -1,4 +1,3 @@
-#![doc = include_str!("../docs/copy-mode/README.md")]
 //! Copy-mode state machine copied from Ghostty's egui terminal shell.
 //! Hosts provide immutable physical rows, resolve cell positions, and apply actions.
 //! Original source is covered by the Ghostty license in LICENSE-ghostty-copy-mode.
@@ -25,6 +24,7 @@ pub struct CellRange {
     pub end: CellPosition,
 }
 
+use crate::keys::{Event, Key, Modifiers};
 use regex::Regex;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -564,19 +564,18 @@ impl CopyMode {
     }
     fn text_object_key(
         &self,
-        key: egui::Key,
-        modifiers: egui::Modifiers,
+        key: Key,
+        modifiers: Modifiers,
     ) -> Option<CopyTextObject> {
         copy_text_object_key(key, modifiers).or_else(|| {
             if modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
                 return None;
             }
-            let mut name = key.name().chars();
-            let letter = name
-                .next()
-                .filter(|c| c.is_ascii_alphabetic() && name.next().is_none())?;
+            let Key::Letter(letter) = key else {
+                return None;
+            };
             let letter = if modifiers.shift {
-                letter.to_ascii_uppercase()
+                letter
             } else {
                 letter.to_ascii_lowercase()
             };
@@ -664,7 +663,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.adopt_search(1, Vec::new());
     /// assert!(mode.search_matches().is_empty());
@@ -679,7 +678,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.begin_search(1, true, 1);
     /// assert!(mode.search_accepts_result(1));
@@ -693,7 +692,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.begin_search(1, true, 1);
     /// mode.cancel_pending_search();
@@ -709,7 +708,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.begin_search(1, true, 1);
     /// assert!(mode.search_accepts_result(1));
@@ -724,7 +723,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.adopt_search(1, Vec::new());
     /// assert!(mode.search_matches().is_empty());
@@ -740,7 +739,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.begin_search(1, true, 1);
     /// assert_eq!(mode.finish_search(1, Vec::new()), Some(mode.cursor));
@@ -760,7 +759,7 @@ impl CopyMode {
     /// # Example
     ///
     /// ```rust
-    /// use nfm_egui::copy_mode::CopyMode;
+    /// use nfm_copy_mode::copy_mode::CopyMode;
     /// let mut mode = CopyMode::default();
     /// mode.begin_search(1, true, 1);
     /// assert!(mode.navigate_search(false, 1).is_none());
@@ -2227,31 +2226,17 @@ pub fn word_search_pattern(word: &str) -> String {
     format!(r"(?i:\b{}\b)", regex::escape(word))
 }
 
-pub fn is_copy_modifier_key(key: egui::Key) -> bool {
-    matches!(
-        key,
-        egui::Key::ShiftLeft
-            | egui::Key::ShiftRight
-            | egui::Key::ControlLeft
-            | egui::Key::ControlRight
-            | egui::Key::AltLeft
-            | egui::Key::AltRight
-            | egui::Key::SuperLeft
-            | egui::Key::SuperRight
-    )
-}
-
 pub fn copy_viewport_position_key(
-    key: egui::Key,
-    modifiers: egui::Modifiers,
+    key: Key,
+    modifiers: Modifiers,
 ) -> Option<ViewportPosition> {
-    if modifiers != egui::Modifiers::NONE {
+    if modifiers != Modifiers::NONE {
         return None;
     }
     match key {
-        egui::Key::T => Some(ViewportPosition::Top),
-        egui::Key::Z => Some(ViewportPosition::Center),
-        egui::Key::B => Some(ViewportPosition::Bottom),
+        Key::Letter('T') => Some(ViewportPosition::Top),
+        Key::Letter('Z') => Some(ViewportPosition::Center),
+        Key::Letter('B') => Some(ViewportPosition::Bottom),
         _ => None,
     }
 }
@@ -2265,21 +2250,20 @@ pub enum CopyTextObject {
     Host(char),
 }
 
-pub fn copy_text_object_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<CopyTextObject> {
-    use egui::Key;
+pub fn copy_text_object_key(key: Key, modifiers: Modifiers) -> Option<CopyTextObject> {
     if modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
         return None;
     }
     match key {
-        Key::W => Some(CopyTextObject::Word(modifiers.shift)),
+        Key::Letter('W') => Some(CopyTextObject::Word(modifiers.shift)),
         Key::Quote => Some(CopyTextObject::Quote(if modifiers.shift {
             '"'
         } else {
             '\''
         })),
         Key::Backtick => Some(CopyTextObject::Quote('`')),
-        Key::Num9 if modifiers.shift => Some(CopyTextObject::Delimiter('(', ')')),
-        Key::Num0 if modifiers.shift => Some(CopyTextObject::Delimiter('(', ')')),
+        Key::Digit(9) if modifiers.shift => Some(CopyTextObject::Delimiter('(', ')')),
+        Key::Digit(0) if modifiers.shift => Some(CopyTextObject::Delimiter('(', ')')),
         Key::OpenBracket | Key::CloseBracket => Some(CopyTextObject::Delimiter('[', ']')),
         Key::OpenCurlyBracket | Key::CloseCurlyBracket => Some(CopyTextObject::Delimiter('{', '}')),
         Key::Comma | Key::Period if modifiers.shift => Some(CopyTextObject::Delimiter('<', '>')),
@@ -2287,20 +2271,18 @@ pub fn copy_text_object_key(key: egui::Key, modifiers: egui::Modifiers) -> Optio
     }
 }
 
-pub fn copy_scroll_direction(key: egui::Key, modifiers: egui::Modifiers) -> Option<bool> {
-    // egui-winit also sets `command` for Ctrl on Windows and Linux.
+pub fn copy_scroll_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
     if !modifiers.ctrl || modifiers.shift || modifiers.alt || modifiers.mac_cmd {
         return None;
     }
     match key {
-        egui::Key::E => Some(true),
-        egui::Key::Y => Some(false),
+        Key::Letter('E') => Some(true),
+        Key::Letter('Y') => Some(false),
         _ => None,
     }
 }
 
-pub fn copy_motion(key: egui::Key, modifiers: egui::Modifiers) -> Option<Motion> {
-    use egui::Key;
+pub fn copy_motion(key: Key, modifiers: Modifiers) -> Option<Motion> {
     if modifiers.alt || modifiers.mac_cmd {
         return None;
     }
@@ -2309,41 +2291,41 @@ pub fn copy_motion(key: egui::Key, modifiers: egui::Modifiers) -> Option<Motion>
             None
         } else {
             match key {
-                Key::U => Some(Motion::HalfPageUp),
-                Key::D => Some(Motion::HalfPageDown),
+                Key::Letter('U') => Some(Motion::HalfPageUp),
+                Key::Letter('D') => Some(Motion::HalfPageDown),
                 _ => None,
             }
         };
     }
-    if modifiers.command {
+    if modifiers.mac_cmd {
         return None;
     }
     if modifiers.shift {
         return match key {
-            Key::H => Some(Motion::ViewportTop),
-            Key::M => Some(Motion::ViewportMiddle),
-            Key::L => Some(Motion::ViewportBottom),
-            Key::Num6 => Some(Motion::FirstNonblank),
-            Key::Num4 => Some(Motion::LastNonblank),
-            Key::W => Some(Motion::ForwardBigWord),
-            Key::B => Some(Motion::BackwardBigWord),
-            Key::E => Some(Motion::ForwardBigWordEnd),
-            Key::G => Some(Motion::ScrollbackBottom),
-            Key::Num5 => Some(Motion::MatchingBracket),
+            Key::Letter('H') => Some(Motion::ViewportTop),
+            Key::Letter('M') => Some(Motion::ViewportMiddle),
+            Key::Letter('L') => Some(Motion::ViewportBottom),
+            Key::Digit(6) => Some(Motion::FirstNonblank),
+            Key::Digit(4) => Some(Motion::LastNonblank),
+            Key::Letter('W') => Some(Motion::ForwardBigWord),
+            Key::Letter('B') => Some(Motion::BackwardBigWord),
+            Key::Letter('E') => Some(Motion::ForwardBigWordEnd),
+            Key::Letter('G') => Some(Motion::ScrollbackBottom),
+            Key::Digit(5) => Some(Motion::MatchingBracket),
             Key::Minus => Some(Motion::LineNonblank),
             Key::Equals | Key::Plus => Some(Motion::NextLineNonblank),
             _ => None,
         };
     }
     match key {
-        Key::H | Key::ArrowLeft => Some(Motion::Left),
-        Key::J | Key::ArrowDown => Some(Motion::Down),
-        Key::K | Key::ArrowUp => Some(Motion::Up),
-        Key::L | Key::ArrowRight => Some(Motion::Right),
-        Key::W => Some(Motion::ForwardWord),
-        Key::B => Some(Motion::BackwardWord),
-        Key::E => Some(Motion::ForwardWordEnd),
-        Key::Num0 => Some(Motion::RowStart),
+        Key::Letter('H') | Key::ArrowLeft => Some(Motion::Left),
+        Key::Letter('J') | Key::ArrowDown => Some(Motion::Down),
+        Key::Letter('K') | Key::ArrowUp => Some(Motion::Up),
+        Key::Letter('L') | Key::ArrowRight => Some(Motion::Right),
+        Key::Letter('W') => Some(Motion::ForwardWord),
+        Key::Letter('B') => Some(Motion::BackwardWord),
+        Key::Letter('E') => Some(Motion::ForwardWordEnd),
+        Key::Digit(0) => Some(Motion::RowStart),
         Key::Minus => Some(Motion::PreviousLineNonblank),
         Key::Plus => Some(Motion::NextLineNonblank),
         Key::PageUp => Some(Motion::PageUp),
@@ -2352,37 +2334,27 @@ pub fn copy_motion(key: egui::Key, modifiers: egui::Modifiers) -> Option<Motion>
     }
 }
 
-pub fn copy_digit(key: egui::Key) -> Option<u32> {
-    use egui::Key;
-    Some(match key {
-        Key::Num0 => 0,
-        Key::Num1 => 1,
-        Key::Num2 => 2,
-        Key::Num3 => 3,
-        Key::Num4 => 4,
-        Key::Num5 => 5,
-        Key::Num6 => 6,
-        Key::Num7 => 7,
-        Key::Num8 => 8,
-        Key::Num9 => 9,
-        _ => return None,
-    })
+pub fn copy_digit(key: Key) -> Option<u32> {
+    match key {
+        Key::Digit(digit) => Some(u32::from(digit)),
+        _ => None,
+    }
 }
 
 pub fn copy_motion_with_prefix(
     mode: &mut CopyMode,
-    key: egui::Key,
-    modifiers: egui::Modifiers,
+    key: Key,
+    modifiers: Modifiers,
 ) -> Option<Motion> {
     if mode.pending_g {
         mode.pending_g = false;
-        if key == egui::Key::G && modifiers == egui::Modifiers::NONE {
+        if key == Key::Letter('G') && modifiers == Modifiers::NONE {
             return Some(Motion::ScrollbackTop);
         }
-        if key == egui::Key::E && modifiers == egui::Modifiers::NONE {
+        if key == Key::Letter('E') && modifiers == Modifiers::NONE {
             return Some(Motion::PreviousWordEnd);
         }
-        if key == egui::Key::E
+        if key == Key::Letter('E')
             && modifiers.shift
             && !modifiers.ctrl
             && !modifiers.alt
@@ -2390,17 +2362,17 @@ pub fn copy_motion_with_prefix(
         {
             return Some(Motion::PreviousBigWordEnd);
         }
-    } else if key == egui::Key::G && modifiers == egui::Modifiers::NONE {
+    } else if key == Key::Letter('G') && modifiers == Modifiers::NONE {
         mode.pending_g = true;
         return None;
     }
     copy_motion(key, modifiers)
 }
 
-pub fn copy_jump_prefix(key: egui::Key, modifiers: egui::Modifiers) -> Option<(bool, bool)> {
-    if modifiers != egui::Modifiers::NONE
+pub fn copy_jump_prefix(key: Key, modifiers: Modifiers) -> Option<(bool, bool)> {
+    if modifiers != Modifiers::NONE
         && modifiers
-            != (egui::Modifiers {
+            != (Modifiers {
                 shift: true,
                 ..Default::default()
             })
@@ -2408,10 +2380,10 @@ pub fn copy_jump_prefix(key: egui::Key, modifiers: egui::Modifiers) -> Option<(b
         return None;
     }
     match (key, modifiers.shift) {
-        (egui::Key::F, false) => Some((true, false)),
-        (egui::Key::F, true) => Some((false, false)),
-        (egui::Key::T, false) => Some((true, true)),
-        (egui::Key::T, true) => Some((false, true)),
+        (Key::Letter('F'), false) => Some((true, false)),
+        (Key::Letter('F'), true) => Some((false, false)),
+        (Key::Letter('T'), false) => Some((true, true)),
+        (Key::Letter('T'), true) => Some((false, true)),
         _ => None,
     }
 }
@@ -2511,8 +2483,8 @@ impl CopyMode {
         self.skip_trigger_text = false;
     }
 
-    pub fn input(&mut self, event: &egui::Event) -> CopyAction {
-        if let egui::Event::Text(text) = event {
+    pub fn input(&mut self, event: &Event) -> CopyAction {
+        if let Event::Text(text) = event {
             if let Some(pending) = self.pending_yank
                 && let Some((forward, till)) = pending.jump
             {
@@ -2571,17 +2543,11 @@ impl CopyMode {
             }
             return CopyAction::None;
         }
-        let egui::Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } = event
-        else {
+        let Event::Key { key, modifiers } = event else {
             return CopyAction::None;
         };
         let (key, modifiers) = (*key, *modifiers);
-        if key == egui::Key::B
+        if key == Key::Letter('B')
             && modifiers.ctrl
             && !modifiers.shift
             && !modifiers.alt
@@ -2590,10 +2556,7 @@ impl CopyMode {
             self.clear_pending_for_navigation();
             return CopyAction::OpenLineSplit;
         }
-        if is_copy_modifier_key(key) {
-            return CopyAction::None;
-        }
-        if key == egui::Key::Enter
+        if key == Key::Enter
             && !modifiers.ctrl
             && !modifiers.shift
             && !modifiers.alt
@@ -2605,7 +2568,7 @@ impl CopyMode {
             self.visual_anchor = anchor;
             return CopyAction::Open;
         }
-        if key == egui::Key::Escape {
+        if key == Key::Escape {
             if self.pending_z {
                 self.pending_z = false;
                 self.pending_count = None;
@@ -2635,7 +2598,7 @@ impl CopyMode {
                 .map_or(CopyAction::None, CopyAction::Position);
         }
         if let Some((object, prefix_count)) = self.pending_visual_object {
-            if modifiers == egui::Modifiers::NONE
+            if modifiers == Modifiers::NONE
                 && let Some(digit) = copy_digit(key)
                 && self.add_count_digit(digit)
             {
@@ -2659,17 +2622,17 @@ impl CopyMode {
             if pending.jump.is_some() {
                 return CopyAction::None;
             }
-            if modifiers == egui::Modifiers::NONE
+            if modifiers == Modifiers::NONE
                 && let Some(digit) = copy_digit(key)
                 && self.add_count_digit(digit)
             {
                 return CopyAction::None;
             }
             if pending.object.is_none()
-                && modifiers == egui::Modifiers::NONE
-                && matches!(key, egui::Key::I | egui::Key::A)
+                && modifiers == Modifiers::NONE
+                && matches!(key, Key::Letter('I') | Key::Letter('A'))
             {
-                pending.object = Some(if key == egui::Key::I {
+                pending.object = Some(if key == Key::Letter('I') {
                     WordObject::Inner
                 } else {
                     WordObject::Around
@@ -2697,19 +2660,19 @@ impl CopyMode {
             self.pending_yank = None;
             let count = pending.count.saturating_mul(self.take_count());
             let command = if pending.object.is_none()
-                && modifiers == egui::Modifiers::NONE
-                && matches!(key, egui::Key::Semicolon | egui::Key::Comma)
+                && modifiers == Modifiers::NONE
+                && matches!(key, Key::Semicolon | Key::Comma)
             {
                 self.last_jump.clone().map(|mut jump| {
-                    if key == egui::Key::Comma {
+                    if key == Key::Comma {
                         jump.forward = !jump.forward;
                     }
                     YankCommand::Jump { jump, count }
                 })
             } else {
                 match (pending.object, key, modifiers) {
-                    (None, egui::Key::Y, egui::Modifiers::NONE) => Some(YankCommand::Lines(count)),
-                    (None, egui::Key::Num4, egui::Modifiers::SHIFT) => {
+                    (None, Key::Letter('Y'), Modifiers::NONE) => Some(YankCommand::Lines(count)),
+                    (None, Key::Digit(4), Modifiers::SHIFT) => {
                         Some(YankCommand::RowEnd(count))
                     }
                     (Some(object), key, modifiers) => {
@@ -2731,17 +2694,17 @@ impl CopyMode {
         }
         if !modifiers.ctrl
             && !modifiers.alt
-            && !modifiers.command
-            && matches!(key, egui::Key::Slash | egui::Key::Questionmark)
+            && !modifiers.mac_cmd
+            && matches!(key, Key::Slash | Key::Questionmark)
         {
             self.clear_pending_for_navigation();
             return CopyAction::BeginSearch {
-                forward: key != egui::Key::Questionmark && !modifiers.shift,
+                forward: key != Key::Questionmark && !modifiers.shift,
             };
         }
         if !self.pending_g
-            && key == egui::Key::O
-            && (modifiers == egui::Modifiers::NONE || modifiers == egui::Modifiers::SHIFT)
+            && key == Key::Letter('O')
+            && (modifiers == Modifiers::NONE || modifiers == Modifiers::SHIFT)
         {
             self.pending_count = None;
             let swapped = if modifiers.shift {
@@ -2763,15 +2726,15 @@ impl CopyMode {
                 count: self.take_count(),
             };
         }
-        if modifiers == egui::Modifiers::NONE && key == egui::Key::Z {
+        if modifiers == Modifiers::NONE && key == Key::Letter('Z') {
             self.pending_z = true;
             self.pending_g = false;
             self.pending_count = None;
             return CopyAction::None;
         }
-        if modifiers == egui::Modifiers::NONE
-            && matches!(key, egui::Key::I | egui::Key::A)
-            && self.begin_visual_object(if key == egui::Key::I {
+        if modifiers == Modifiers::NONE
+            && matches!(key, Key::Letter('I') | Key::Letter('A'))
+            && self.begin_visual_object(if key == Key::Letter('I') {
                 WordObject::Inner
             } else {
                 WordObject::Around
@@ -2779,7 +2742,7 @@ impl CopyMode {
         {
             return CopyAction::None;
         }
-        if key == egui::Key::Q
+        if key == Key::Letter('Q')
             && modifiers.ctrl
             && !modifiers.shift
             && !modifiers.alt
@@ -2790,8 +2753,8 @@ impl CopyMode {
             self.toggle_visual(VisualMode::Blockwise);
             return CopyAction::ToggleVisual;
         }
-        if key == egui::Key::V
-            && (modifiers == egui::Modifiers::NONE || modifiers == egui::Modifiers::SHIFT)
+        if key == Key::Letter('V')
+            && (modifiers == Modifiers::NONE || modifiers == Modifiers::SHIFT)
         {
             self.pending_count = None;
             self.pending_g = false;
@@ -2802,12 +2765,12 @@ impl CopyMode {
             });
             return CopyAction::ToggleVisual;
         }
-        if !self.pending_g && key == egui::Key::Y && modifiers.shift {
+        if !self.pending_g && key == Key::Letter('Y') && modifiers.shift {
             let origin = self.visual_anchor.unwrap_or(self.cursor);
             self.pending_count = None;
             return CopyAction::HintYank { origin };
         }
-        if modifiers == egui::Modifiers::NONE && key == egui::Key::Y {
+        if modifiers == Modifiers::NONE && key == Key::Letter('Y') {
             self.pending_g = false;
             if self.visual_anchor.is_some() {
                 self.pending_count = None;
@@ -2820,7 +2783,7 @@ impl CopyMode {
             });
             return CopyAction::None;
         }
-        if modifiers == egui::Modifiers::NONE
+        if modifiers == Modifiers::NONE
             && let Some(digit) = copy_digit(key)
             && self.add_count_digit(digit)
         {
@@ -2832,13 +2795,13 @@ impl CopyMode {
             self.skip_trigger_text = true;
             return CopyAction::None;
         }
-        if modifiers == egui::Modifiers::NONE
-            && matches!(key, egui::Key::Semicolon | egui::Key::Comma)
+        if modifiers == Modifiers::NONE
+            && matches!(key, Key::Semicolon | Key::Comma)
         {
             self.pending_g = false;
             let count = self.take_count();
             return self.last_jump.clone().map_or(CopyAction::None, |mut jump| {
-                if key == egui::Key::Comma {
+                if key == Key::Comma {
                     jump.forward = !jump.forward;
                 }
                 CopyAction::Jump {
@@ -2852,15 +2815,15 @@ impl CopyMode {
             && !modifiers.ctrl
             && !modifiers.alt
             && !modifiers.mac_cmd
-            && matches!(key, egui::Key::Num8 | egui::Key::Num3)
+            && matches!(key, Key::Digit(8) | Key::Digit(3))
         {
             self.pending_g = false;
             return CopyAction::SearchWord {
-                forward: key == egui::Key::Num8,
+                forward: key == Key::Digit(8),
                 count: self.take_count(),
             };
         }
-        if !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && key == egui::Key::N {
+        if !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && key == Key::Letter('N') {
             self.pending_g = false;
             return CopyAction::NavigateSearch {
                 reverse: modifiers.shift,
@@ -2944,12 +2907,9 @@ mod tests {
         assert_eq!(mode.command_navigation_count(), 1);
         let mut mode = CopyMode::default();
         assert!(matches!(
-            mode.input(&egui::Event::Key {
-                key: egui::Key::ArrowUp,
-                physical_key: Some(egui::Key::ArrowUp),
-                modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                pressed: true,
-                repeat: false
+            mode.input(&Event::Key {
+                key: Key::ArrowUp,
+                modifiers: Modifiers { shift: true, ..Modifiers::CTRL },
             }),
             CopyAction::None
         ));
@@ -2958,25 +2918,22 @@ mod tests {
     #[test]
     fn copy_input_preserves_counts_and_pending_yank_motions() {
         use super::{CopyAction, CopyMode, Motion, YankCommand};
-        let key = |key| egui::Event::Key {
+        let key = |key| Event::Key {
             key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: Modifiers::NONE,
         };
         let mut mode = CopyMode::default();
         assert!(matches!(
-            mode.input(&key(egui::Key::Num2)),
+            mode.input(&key(Key::Digit(2))),
             CopyAction::None
         ));
-        assert!(matches!(mode.input(&key(egui::Key::Y)), CopyAction::None));
+        assert!(matches!(mode.input(&key(Key::Letter('Y'))), CopyAction::None));
         assert!(matches!(
-            mode.input(&key(egui::Key::Num3)),
+            mode.input(&key(Key::Digit(3))),
             CopyAction::None
         ));
         assert!(matches!(
-            mode.input(&key(egui::Key::W)),
+            mode.input(&key(Key::Letter('W'))),
             CopyAction::Yank(YankCommand::Motion {
                 motion: Motion::ForwardWord,
                 count: 6,
@@ -2993,38 +2950,25 @@ mod tests {
         mode.cursor = super::CellPosition { x: 7, y: 42 };
         mode.pending_count = Some(3);
         mode.pending_g = true;
-        let key = |mods| egui::Event::Key {
-            key: egui::Key::B,
-            physical_key: Some(egui::Key::B),
-            pressed: true,
-            repeat: false,
+        let key = |mods| Event::Key {
+            key: Key::Letter('B'),
             modifiers: mods,
         };
         assert!(matches!(
-            mode.input(&key(egui::Modifiers::CTRL)),
+            mode.input(&key(Modifiers::CTRL)),
             super::CopyAction::OpenLineSplit
         ));
         assert_eq!(mode.cursor, super::CellPosition { x: 7, y: 42 });
-        // egui-winit sets the platform-neutral command bit alongside Ctrl on
-        // Windows/Linux. It is an alias, not an additional held modifier.
-        assert!(matches!(
-            mode.input(&key(egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            })),
-            super::CopyAction::OpenLineSplit
-        ));
         assert!(mode.pending_count.is_none() && !mode.pending_g);
         assert!(matches!(
-            mode.input(&key(egui::Modifiers::NONE)),
+            mode.input(&key(Modifiers::NONE)),
             super::CopyAction::Motion {
                 motion: super::Motion::BackwardWord,
                 ..
             }
         ));
         assert!(!matches!(
-            mode.input(&key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT)),
+            mode.input(&key(Modifiers { shift: true, ..Modifiers::CTRL })),
             super::CopyAction::OpenLineSplit
         ));
     }
@@ -3036,21 +2980,18 @@ mod tests {
         mode.visual_anchor = Some(super::CellPosition { x: 2, y: 42 });
         mode.pending_count = Some(3);
         mode.pending_g = true;
-        let key = |mods| egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: Some(egui::Key::Enter),
-            pressed: true,
-            repeat: false,
+        let key = |mods| Event::Key {
+            key: Key::Enter,
             modifiers: mods,
         };
         assert!(matches!(
-            mode.input(&key(egui::Modifiers::NONE)),
+            mode.input(&key(Modifiers::NONE)),
             super::CopyAction::Open
         ));
         assert_eq!(mode.cursor, super::CellPosition { x: 7, y: 42 });
         assert_eq!(mode.visual_anchor, Some(super::CellPosition { x: 2, y: 42 }));
         assert!(mode.pending_count.is_none() && !mode.pending_g);
-        for mods in [egui::Modifiers::CTRL, egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        for mods in [Modifiers::CTRL, Modifiers::SHIFT, Modifiers::ALT] {
             assert!(!matches!(mode.input(&key(mods)), super::CopyAction::Open));
         }
     }
@@ -3058,58 +2999,52 @@ mod tests {
     #[test]
     fn copy_input_waits_for_jump_text_after_the_prefix_key() {
         use super::{CopyAction, CopyMode};
-        let key = egui::Event::Key {
-            key: egui::Key::F,
-            physical_key: Some(egui::Key::F),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+        let key = Event::Key {
+            key: Key::Letter('F'),
+            modifiers: Modifiers::NONE,
         };
         let mut mode = CopyMode::default();
         assert!(matches!(mode.input(&key), CopyAction::None));
         assert!(mode.skip_trigger_text);
         assert!(matches!(
-            mode.input(&egui::Event::Text("f".into())),
+            mode.input(&Event::Text("f".into())),
             CopyAction::None
         ));
         assert!(!mode.skip_trigger_text);
         assert!(
-            matches!(mode.input(&egui::Event::Text("x".into())), CopyAction::Jump { jump, count: 1, .. } if jump.target == "x")
+            matches!(mode.input(&Event::Text("x".into())), CopyAction::Jump { jump, count: 1, .. } if jump.target == "x")
         );
     }
 
     #[test]
     fn copy_input_keeps_prefixes_and_escape_local_to_the_mode() {
         use super::{CopyAction, CopyMode, Motion, ViewportPosition, VisualMode};
-        let key = |key| egui::Event::Key {
+        let key = |key| Event::Key {
             key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: Modifiers::NONE,
         };
         let mut mode = CopyMode::default();
-        assert!(matches!(mode.input(&key(egui::Key::G)), CopyAction::None));
+        assert!(matches!(mode.input(&key(Key::Letter('G'))), CopyAction::None));
         assert!(matches!(
-            mode.input(&key(egui::Key::G)),
+            mode.input(&key(Key::Letter('G'))),
             CopyAction::Motion {
                 motion: Motion::ScrollbackTop,
                 count: 1,
                 ..
             }
         ));
-        assert!(matches!(mode.input(&key(egui::Key::Z)), CopyAction::None));
+        assert!(matches!(mode.input(&key(Key::Letter('Z'))), CopyAction::None));
         assert!(matches!(
-            mode.input(&key(egui::Key::T)),
+            mode.input(&key(Key::Letter('T'))),
             CopyAction::Position(ViewportPosition::Top)
         ));
         mode.toggle_visual(VisualMode::Characterwise);
         assert!(matches!(
-            mode.input(&key(egui::Key::Escape)),
+            mode.input(&key(Key::Escape)),
             CopyAction::Redraw
         ));
         assert!(matches!(
-            mode.input(&key(egui::Key::Escape)),
+            mode.input(&key(Key::Escape)),
             CopyAction::Exit
         ));
     }
@@ -3724,12 +3659,9 @@ mod tests {
 
     #[test]
     fn copy_escape_clears_adopted_search_after_leaving_visual_mode() {
-        let escape = egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: Some(egui::Key::Escape),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+        let escape = Event::Key {
+            key: Key::Escape,
+            modifiers: Modifiers::NONE,
         };
         let mut mode = copy_at(0, 4, 10);
         let cell = CellPosition { x: 0, y: 1 };

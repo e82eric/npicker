@@ -5,11 +5,22 @@
 //! without duplicating motion/operator execution. Apply returned effects before
 //! painting; document failures are errors, never successful empty selections.
 use crate::copy_mode::*;
+use crate::keys::Event;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-/// The document operations needed to execute copy actions. Unlike a renderable
-/// `CopyDocument`, this adapter may borrow a native host for a synchronous batch.
+/// What a place is chosen for by a quick select's label.
+#[derive(Clone, Copy, Default)]
+pub enum Purpose {
+    #[default]
+    Navigate,
+    YankLines {
+        origin: CellPosition,
+    },
+}
+
+/// The document operations needed to execute copy actions. It may
+/// borrow the host's rows for a batch of input.
 pub trait CopyNavigationDocument {
     fn text_row(&self, row: u64) -> Result<Option<TextRow>, String>;
     fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String>;
@@ -24,18 +35,6 @@ pub trait CopyNavigationDocument {
         _cursor: CellPosition,
     ) -> Result<Option<CopySelection>, String> {
         Ok(None)
-    }
-}
-
-impl<T: crate::copy_document::CopyDocument + ?Sized> CopyNavigationDocument for T {
-    fn text_row(&self, row: u64) -> Result<Option<TextRow>, String> {
-        crate::copy_document::CopyDocument::text_row(self, row).map(|row| row.map(|row| row.text))
-    }
-    fn resolve_cell(&self, cell: CellPosition, right: bool) -> Result<CellPosition, String> {
-        crate::copy_document::CopyDocument::resolve_cell(self, cell, right)
-    }
-    fn selection_text(&self, selection: &CopySelection) -> Result<String, String> {
-        crate::copy_document::CopyDocument::selection_text(self, selection)
     }
 }
 
@@ -109,7 +108,7 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
     }
 
     /// Decode and execute one event. Call `begin_input_batch` once for the batch.
-    pub fn input(&mut self, event: &egui::Event) -> Result<CopyUpdate, String> {
+    pub fn input(&mut self, event: &Event) -> Result<CopyUpdate, String> {
         let action = self.mode.input(event);
         self.execute(action)
     }
@@ -289,13 +288,13 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
     /// logical-line selection and yank pipeline as ordinary copy actions.
     pub fn select_quick(
         &mut self,
-        purpose: crate::quick_select::Purpose,
+        purpose: Purpose,
         cell: CellPosition,
     ) -> Result<CopyUpdate, String> {
         let target = self.document.resolve_cell(cell, false)?;
         let mut update = CopyUpdate::default();
         match purpose {
-            crate::quick_select::Purpose::Navigate => {
+            Purpose::Navigate => {
                 self.mode.cancel_pending_search();
                 update.effects.push(CopyEffect::ClearSearch {
                     cancel_pending: true,
@@ -304,7 +303,7 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
                 self.move_to(Motion::CharacterJump, target)?;
                 self.reveal(&mut update);
             }
-            crate::quick_select::Purpose::YankLines { origin } => {
+            Purpose::YankLines { origin } => {
                 let range = self
                     .mode
                     .linewise_range_between(origin, target, |y| self.row(y));
@@ -488,6 +487,7 @@ fn check(error: &RefCell<Option<String>>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::{Key, Modifiers};
 
     struct Document {
         rows: Vec<TextRow>,
@@ -579,13 +579,10 @@ mod tests {
         mode.start(1, view);
         (mode, view)
     }
-    fn key(key: egui::Key) -> egui::Event {
-        egui::Event::Key {
+    fn key(key: Key) -> Event {
+        Event::Key {
             key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: Modifiers::NONE,
         }
     }
 
@@ -600,7 +597,7 @@ mod tests {
         let (mut mode, view) = start(4, CellPosition { x: 1, y: 0 });
         let mut controller = CopyController::new(&mut mode, &doc, view);
         controller.begin_input_batch();
-        let update = controller.input(&key(egui::Key::J)).unwrap();
+        let update = controller.input(&key(Key::Letter('J'))).unwrap();
         assert!(update.changed);
         assert_eq!(update.viewport_top, Some(1));
         assert_eq!(update.reveal, Some(CellPosition { x: 1, y: 2 }));
@@ -612,14 +609,14 @@ mod tests {
         let (mut mode, view) = start(3, CellPosition { x: 0, y: 1 });
         assert!(mode.set_host_objects(&['w']).is_err());
         assert!(mode.set_host_objects(&['1']).is_err());
-        let press = |mode: &mut CopyMode, keys: [egui::Key; 3]| {
+        let press = |mode: &mut CopyMode, keys: [Key; 3]| {
             let mut controller = CopyController::new(mode, &doc, view);
             controller.begin_input_batch();
             keys.iter()
                 .flat_map(|&k| controller.input(&key(k)).unwrap().effects)
                 .collect::<Vec<_>>()
         };
-        let yic = [egui::Key::Y, egui::Key::I, egui::Key::C];
+        let yic = [Key::Letter('Y'), Key::Letter('I'), Key::Letter('C')];
         // Unregistered, `c` is not a text object.
         assert!(press(&mut mode, yic).is_empty());
         mode.set_host_objects(&['c']).unwrap();
@@ -627,7 +624,7 @@ mod tests {
             &press(&mut mode, yic)[..],
             [CopyEffect::CopyText { text, .. }] if text == "out\n"
         ));
-        press(&mut mode, [egui::Key::V, egui::Key::I, egui::Key::C]);
+        press(&mut mode, [Key::Letter('V'), Key::Letter('I'), Key::Letter('C')]);
         assert_eq!(
             mode.visual_selection_to(mode.cursor, |y| doc.rows.get(y as usize).cloned())
                 .map(|selection| selection.range),
@@ -808,13 +805,13 @@ mod tests {
         let (mut mode, view) = start(1, CellPosition { x: 0, y: 0 });
         let mut controller = CopyController::new(&mut mode, &doc, view);
         assert!(matches!(
-            controller.input(&key(egui::Key::Slash)).unwrap().effects[0],
+            controller.input(&key(Key::Slash)).unwrap().effects[0],
             CopyEffect::BeginSearch { forward: true }
         ));
-        controller.input(&key(egui::Key::F)).unwrap();
-        controller.input(&egui::Event::Text("f".into())).unwrap();
-        controller.input(&key(egui::Key::Slash)).unwrap();
-        let update = controller.input(&egui::Event::Text("/".into())).unwrap();
+        controller.input(&key(Key::Letter('F'))).unwrap();
+        controller.input(&Event::Text("f".into())).unwrap();
+        controller.input(&key(Key::Slash)).unwrap();
+        let update = controller.input(&Event::Text("/".into())).unwrap();
         assert!(update.effects.is_empty());
         assert_eq!(mode.cursor.x, 1);
     }
@@ -841,7 +838,7 @@ mod tests {
         mode.begin_search(2, true, 1);
         let update = CopyController::new(&mut mode, &doc, view)
             .select_quick(
-                crate::quick_select::Purpose::Navigate,
+                Purpose::Navigate,
                 CellPosition { x: 4, y: 0 },
             )
             .unwrap();
@@ -861,7 +858,7 @@ mod tests {
         mode.toggle_visual(VisualMode::Characterwise);
         let update = CopyController::new(&mut mode, &doc, view)
             .select_quick(
-                crate::quick_select::Purpose::YankLines {
+                Purpose::YankLines {
                     origin: view.cursor,
                 },
                 CellPosition { x: 1, y: 2 },
