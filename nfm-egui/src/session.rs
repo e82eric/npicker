@@ -1,4 +1,4 @@
-use crate::fed::{Asked, FED_ROWS, Feed};
+use crate::fed::{Asked, Feed};
 use crate::{ItemsSource, SearchSnapshotProvider, SearchSortMode};
 use egui::Context;
 use nfm_search_core::{
@@ -241,6 +241,8 @@ pub(crate) struct Session<S: ItemsSource + Send + Sync + 'static> {
 
 /// What a fed session has in place of members; see [`crate::fed`].
 struct Fed<S> {
+    /// The most rows to ask for.
+    rows: usize,
     /// Says what the session wants found. Must not wait.
     ask: Box<dyn Fn(Asked) + Send + Sync>,
     latest: Arc<Mutex<Option<crate::fed::Found<S>>>>,
@@ -248,11 +250,12 @@ struct Fed<S> {
 }
 impl<S: ItemsSource + Send + Sync + 'static> Session<S> {
     /// A search done elsewhere: `ask` is told what to find, at once for the
-    /// query there is and then for each one set, and what is found is said
-    /// to the feed.
+    /// query there is and then for each one set, `rows` of it at the most, and
+    /// what is found is said to the feed.
     pub fn fed(
         query: String,
         ctx: Context,
+        rows: usize,
         ask: impl Fn(Asked) + Send + Sync + 'static,
     ) -> (Self, Feed<S>) {
         let mut session = Self::empty(query, SearchSortMode::default(), ctx);
@@ -265,8 +268,8 @@ impl<S: ItemsSource + Send + Sync + 'static> Session<S> {
             wake_callback: session.wake_callback.clone(),
             ctx: session.ctx.clone(),
         };
-        ask(Asked { revision: 0, query: session.query.clone(), rows: FED_ROWS });
-        session.fed = Some(Fed { ask: Box::new(ask), latest, skipped });
+        ask(Asked { revision: 0, query: session.query.clone(), rows });
+        session.fed = Some(Fed { rows, ask: Box::new(ask), latest, skipped });
         (session, feed)
     }
     pub fn new<P: SearchSnapshotProvider<S> + ?Sized>(
@@ -407,7 +410,7 @@ impl<S: ItemsSource + Send + Sync + 'static> Session<S> {
             member.search.set_query(self.query.clone());
         }
         if let Some(fed) = &self.fed {
-            (fed.ask)(Asked { revision: self.revision, query: self.query.clone(), rows: FED_ROWS });
+            (fed.ask)(Asked { revision: self.revision, query: self.query.clone(), rows: fed.rows });
         }
         self.revision
     }

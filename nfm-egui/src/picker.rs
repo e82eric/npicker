@@ -821,8 +821,8 @@ where
     }
     /// A picker whose rows are found somewhere else, as in another process:
     /// `ask` is told what to find, at once for the query the picker starts
-    /// with and then whenever it changes, and what is found is said to the
-    /// feed. `ask` is called where the picker is shown and must not wait.
+    /// with and then whenever it changes, `rows` of it at the most (see
+    /// [`crate::fed::FED_ROWS`]), and what is found is said to the feed. `ask` is called where the picker is shown and must not wait.
     ///
     /// The picker shows the rows it was last given for the query as it is,
     /// and one can be accepted only then. It has no completions.
@@ -830,9 +830,10 @@ where
         id: impl egui::AsId,
         ctx: &Context,
         config: PickerConfig,
+        rows: usize,
         ask: impl Fn(crate::fed::Asked) + Send + Sync + 'static,
     ) -> (Self, crate::fed::Feed<S>) {
-        let (session, feed) = Session::fed(config.initial_query.clone(), ctx.clone(), ask);
+        let (session, feed) = Session::fed(config.initial_query.clone(), ctx.clone(), rows, ask);
         (Self::with_session(id, session, config), feed)
     }
     fn with_session(id: impl egui::AsId, session: Session<S>, mut config: PickerConfig) -> Self {
@@ -924,10 +925,11 @@ where
         &mut self,
         ctx: &Context,
         query: impl Into<String>,
+        rows: usize,
         ask: impl Fn(crate::fed::Asked) + Send + Sync + 'static,
     ) -> crate::fed::Feed<S> {
         let query = query.into();
-        let (session, feed) = Session::fed(query.clone(), ctx.clone(), ask);
+        let (session, feed) = Session::fed(query.clone(), ctx.clone(), rows, ask);
         self.replace_session(ctx, session, query);
         feed
     }
@@ -8154,7 +8156,7 @@ mod fed_tests {
         let said = asks.clone();
         let config = PickerConfig { initial_query: query.to_owned(), ..Default::default() };
         let (picker, feed) =
-            Picker::new_fed("fed", &ctx, config, move |asked| said.lock().unwrap().push(asked));
+            Picker::new_fed("fed", &ctx, config, FED_ROWS, move |asked| said.lock().unwrap().push(asked));
         (ctx, asks, picker, feed)
     }
     /// As `make`, to start on the row `row` of its source.
@@ -8165,7 +8167,7 @@ mod fed_tests {
         let config =
             PickerConfig { initial_query: query.to_owned(), initial_row: Some(row), ..Default::default() };
         let (picker, feed) =
-            Picker::new_fed(("fed-starting", row), &ctx, config, move |asked| said.lock().unwrap().push(asked));
+            Picker::new_fed(("fed-starting", row), &ctx, config, FED_ROWS, move |asked| said.lock().unwrap().push(asked));
         (ctx, asks, picker, feed)
     }
     fn page(rows: &[(usize, &str)]) -> Page {
@@ -8250,8 +8252,11 @@ mod fed_tests {
         before.found(found(&last(&asks), page(&[(40, "alpha.rs")]), 1, 1, true));
         picker.poll();
         let said = asks.clone();
-        let feed = picker.replace_fed(&ctx, "b", move |asked| said.lock().unwrap().push(asked));
-        assert_eq!((picker.query(), last(&asks)), ("b", Asked { revision: 0, query: "b".into(), rows: FED_ROWS }));
+        let feed = picker.replace_fed(&ctx, "b", 1000, move |asked| said.lock().unwrap().push(asked));
+        assert_eq!((picker.query(), last(&asks)), ("b", Asked { revision: 0, query: "b".into(), rows: 1000 }));
+        picker.set_query("bc");
+        assert_eq!(last(&asks).rows, 1000);
+        picker.set_query("b");
         // None of the rows it had can be chosen, or come any more.
         before.found(found(&last(&asks), page(&[(41, "alphabet.rs")]), 1, 1, true));
         picker.poll();
@@ -8268,7 +8273,7 @@ mod fed_tests {
         let said = asks.clone();
         let config = PickerConfig { initial_row: Some(7), ..Default::default() };
         let (mut picker, feed) =
-            Picker::<Rows>::new_fed("fed-start", &ctx, config, move |asked| said.lock().unwrap().push(asked));
+            Picker::<Rows>::new_fed("fed-start", &ctx, config, FED_ROWS, move |asked| said.lock().unwrap().push(asked));
         let asked = last(&asks);
         // Not among the first found, of a source with more to come.
         feed.found(found(&asked, page(&[(40, "alpha.rs"), (3, "gamma.rs")]), 2, 9, false));

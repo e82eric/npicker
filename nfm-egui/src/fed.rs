@@ -22,8 +22,9 @@ use std::{
     time::Instant,
 };
 
-/// How many rows a fed picker asks for. It shows no more than it is given,
-/// whatever the number that matched.
+/// How many rows a fed picker does well to ask for when each answer comes from
+/// far away. It shows no more than it is given, whatever the number that
+/// matched.
 pub const FED_ROWS: usize = 200;
 
 /// What a fed picker wants found. Each has the next revision: what is found

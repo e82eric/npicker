@@ -158,7 +158,7 @@ impl Demo {
         let waiting: Arc<Mutex<Vec<Asked>>> = Arc::default();
         let (asked_engine, asked_waiting) = (engine.clone(), waiting.clone());
         let config = PickerConfig { initial_query: self.query.clone(), ..Default::default() };
-        let (picker, feed) = Picker::new_fed("fed-demo", ctx, config, move |asked| {
+        let (picker, feed) = Picker::new_fed("fed-demo", ctx, config, nfm_egui::fed::FED_ROWS, move |asked| {
             let Some(engine) = asked_engine.lock().unwrap().clone() else {
                 asked_waiting.lock().unwrap().push(asked);
                 return;
