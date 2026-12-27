@@ -87,6 +87,7 @@ pub struct DocumentBuilder {
     hangs: Vec<Hang>,
     line_start: usize,
     source_origin: usize,
+    numbered: Option<[usize; 2]>,
 }
 impl Default for DocumentBuilder {
     fn default() -> Self {
@@ -101,12 +102,19 @@ impl Default for DocumentBuilder {
             hangs: Vec::new(),
             line_start: 0,
             source_origin: 0,
+            numbered: None,
         }
     }
 }
 impl DocumentBuilder {
     pub fn with_source_origin(mut self, row: usize) -> Self {
         self.source_origin = row;
+        self
+    }
+    /// The lines are some of `total` lines, and `before` of those are before
+    /// them: they are numbered so.
+    pub fn with_lines_among(mut self, before: usize, total: usize) -> Self {
+        self.numbered = Some([before, total]);
         self
     }
     /// Source rows arrive in order. Soft boundaries join into logical lines.
@@ -267,6 +275,7 @@ impl DocumentBuilder {
             self.lines.push(self.line_start..self.text.len());
             self.fills.push(None);
         }
+        let lines = self.lines.len();
         Arc::new(StyledDocument {
             text: self.text.snapshot(),
             lines: self.lines,
@@ -277,6 +286,7 @@ impl DocumentBuilder {
             line_hangs: self.line_hangs,
             hangs: self.hangs,
             source_origin: self.source_origin,
+            numbered: self.numbered.unwrap_or([0, lines]),
         })
     }
 }
@@ -299,6 +309,9 @@ pub struct StyledDocument {
     line_hangs: Vec<u32>,
     hangs: Vec<Hang>,
     source_origin: usize,
+    /// How many lines are before its first and how many there are in all, by
+    /// their numbers: see `DocumentBuilder::with_lines_among`.
+    numbered: [usize; 2],
 }
 impl StyledDocument {
     /// The hang numbered `hang`, one more than its index; zero is none.
@@ -740,7 +753,7 @@ impl DocumentLayout {
                 self.line_rows
                     .binary_search(&y)
                     .ok()
-                    .map(|line| line as u64)
+                    .map(|line| (self.document.numbered[0] + line) as u64)
             })
             .collect();
         Preview::Grid {
@@ -749,7 +762,7 @@ impl DocumentLayout {
             total_rows: self.rows.len(),
             lines: Some(crate::preview::GridLines {
                 starts,
-                total: self.line_rows.len() as u64,
+                total: self.document.numbered[1] as u64,
             }),
         }
     }
@@ -802,7 +815,7 @@ impl CopyDocument for DocumentLayout {
             return None;
         }
         let line = self.line_rows.partition_point(|&first| first as u64 <= row);
-        Some(line.checked_sub(1)? as u64)
+        Some((self.document.numbered[0] + line.checked_sub(1)?) as u64)
     }
     fn search_synchronously(&self) -> bool {
         self.synchronous_search
@@ -938,7 +951,10 @@ impl CopyDocument for SelectedDocument {
         self.layout.line_number(row)
     }
 }
-type Resolver<T> = dyn Fn(&crate::Selection<T>) -> Result<(Arc<StyledDocument>, Option<DocumentRange>), String>
+type Resolver<T> = dyn Fn(
+        &crate::Selection<T>,
+        &Cancellation,
+    ) -> Result<(Arc<StyledDocument>, Option<DocumentRange>), String>
     + Send
     + Sync;
 struct Published {
@@ -957,6 +973,7 @@ impl<T> DocumentPreviewProvider<T> {
     pub fn new(
         resolve: impl Fn(
             &crate::Selection<T>,
+            &Cancellation,
         ) -> Result<(Arc<StyledDocument>, Option<DocumentRange>), String>
         + Send
         + Sync
@@ -980,7 +997,7 @@ impl<T: Clone + Send + 'static> PreviewProvider<T> for DocumentPreviewProvider<T
         request: PreviewRequest<T>,
         cancel: Cancellation,
     ) -> Result<crate::preview::PreviewViewport, String> {
-        let (document, range) = (self.resolve)(&request.selection)?;
+        let (document, range) = (self.resolve)(&request.selection, &cancel)?;
         let cached = self
             .layout
             .lock()
@@ -1090,6 +1107,20 @@ mod text_tests {
             panic!("layouts page as grids");
         };
         assert_eq!(lines.unwrap().starts, [Some(0), None, Some(1)]);
+    }
+
+    #[test]
+    fn some_lines_of_more_are_numbered_as_those_of_all() {
+        let mut builder = DocumentBuilder::default().with_lines_among(40, 90);
+        for text in ["abcdef", "xy"] {
+            let columns: Vec<u32> = (0..text.len() as u32).collect();
+            builder.push_row(text, &columns, false, &[]).unwrap();
+        }
+        let layout = builder.finish().layout(4, &Cancellation::test()).unwrap();
+        assert_eq!([0, 1, 2].map(|row| layout.line_number(row)), [Some(40), Some(40), Some(41)]);
+        let grid = layout.grid(0, 3, egui::Color32::WHITE, egui::Color32::BLACK, None);
+        let Preview::Grid { lines: Some(lines), .. } = grid else { panic!("layouts page as grids") };
+        assert_eq!((lines.starts, lines.total), (vec![Some(40), None, Some(41)], 90));
     }
 }
 
@@ -1306,7 +1337,7 @@ mod tests {
         let document = builder.finish();
         let shared = document.clone();
         let provider = DocumentPreviewProvider::new(
-            move |selection: &crate::Selection<usize>| {
+            move |selection: &crate::Selection<usize>, _| {
                 Ok((
                     shared.clone(),
                     Some(DocumentRange {
@@ -1477,7 +1508,7 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel();
         let released = Mutex::new(released);
         let provider = Arc::new(DocumentPreviewProvider::new(
-            move |selection: &crate::Selection<usize>| {
+            move |selection: &crate::Selection<usize>, _| {
                 if selection.index == 1 {
                     started.send(()).unwrap();
                     released.lock().unwrap().recv().unwrap();

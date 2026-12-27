@@ -918,6 +918,19 @@ where
         let session = Session::of(members, query.clone(), self.config.sort, ctx.clone());
         self.replace_session(ctx, session, query);
     }
+    /// As `replace_source`, for rows that are found somewhere else; see
+    /// `new_fed`.
+    pub fn replace_fed(
+        &mut self,
+        ctx: &Context,
+        query: impl Into<String>,
+        ask: impl Fn(crate::fed::Asked) + Send + Sync + 'static,
+    ) -> crate::fed::Feed<S> {
+        let query = query.into();
+        let (session, feed) = Session::fed(query.clone(), ctx.clone(), ask);
+        self.replace_session(ctx, session, query);
+        feed
+    }
     /// Give one member another source and leave the rest of the picker as
     /// it is: the query, the other members' rows, and where the selection
     /// is in the list. The member's old rows are shown until the new source
@@ -8229,6 +8242,23 @@ mod fed_tests {
         for shown in ["alpha.rs", "beta.rs", "Name of file", "2/9"] {
             assert!(painted.contains(shown), "{shown} is not painted");
         }
+    }
+
+    #[test]
+    fn it_can_be_given_rows_that_are_found_elsewhere_in_place_of_those_it_has() {
+        let (ctx, asks, mut picker, before) = make("a");
+        before.found(found(&last(&asks), page(&[(40, "alpha.rs")]), 1, 1, true));
+        picker.poll();
+        let said = asks.clone();
+        let feed = picker.replace_fed(&ctx, "b", move |asked| said.lock().unwrap().push(asked));
+        assert_eq!((picker.query(), last(&asks)), ("b", Asked { revision: 0, query: "b".into(), rows: FED_ROWS }));
+        // None of the rows it had can be chosen, or come any more.
+        before.found(found(&last(&asks), page(&[(41, "alphabet.rs")]), 1, 1, true));
+        picker.poll();
+        assert!(picker.selection().is_none());
+        feed.found(found(&last(&asks), page(&[(7, "beta.rs")]), 1, 1, true));
+        picker.poll();
+        assert_eq!(picker.selection().unwrap().item, 7);
     }
 
     #[test]
