@@ -72,6 +72,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_key_is_known_by_its_own_name_or_has_no_use() {
+        // Those copy mode has no use for, and those that modify others.
+        let mut other = 0;
+        for key in Egui::ALL {
+            let name = format!("{key:?}");
+            let expected = match (name.as_bytes(), name.strip_prefix("Num")) {
+                ([letter @ b'A'..=b'Z'], _) => format!("Letter({:?})", char::from(*letter)),
+                (_, Some(digit)) => format!("Digit({digit})"),
+                _ => name.clone(),
+            };
+            match named(*key) {
+                Some(Key::Other) | None => other += 1,
+                Some(known) => assert_eq!(format!("{known:?}"), expected),
+            }
+        }
+        // 26 letters, 10 digits and the 22 named ones.
+        assert_eq!(Egui::ALL.len() - other, 58);
+    }
+
+    #[test]
     fn a_window_s_events_are_what_copy_mode_is_typed() {
         let key = |key, pressed, modifiers| {
             typed(&egui::Event::Key {
