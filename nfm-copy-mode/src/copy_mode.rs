@@ -3,7 +3,7 @@
 //! Original source is covered by the Ghostty license in LICENSE-ghostty-copy-mode.
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellPosition {
     pub x: u32,
     pub y: u64,
@@ -17,8 +17,23 @@ pub struct View {
     pub viewport_rows: u32,
     pub columns: u32,
 }
+
+impl View {
+    /// The same view a page further down, or up, as far as there are rows.
+    pub fn paged(mut self, down: bool) -> Self {
+        let height = u64::from(self.viewport_rows);
+        let max_top = self.total_rows.saturating_sub(height);
+        self.viewport_top = if down {
+            self.viewport_top.saturating_add(height).min(max_top)
+        } else {
+            self.viewport_top.saturating_sub(height).min(max_top)
+        };
+        self
+    }
+}
+
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellRange {
     pub start: CellPosition,
     pub end: CellPosition,
@@ -26,6 +41,7 @@ pub struct CellRange {
 
 use crate::keys::{Event, Key, Modifiers};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;

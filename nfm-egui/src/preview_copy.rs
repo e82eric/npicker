@@ -1789,8 +1789,7 @@ impl PreviewCopyMode {
                             |row| self.document.row(row).map(|row| row.text),
                             |cell| self.shown(cell),
                         );
-                        self.top = crate::quick_select::QuickSelect::paged_view(quick.view, down)
-                            .viewport_top;
+                        self.top = quick.view.paged(down).viewport_top;
                         if !self.show_quick_select(paged) {
                             return !from_copy;
                         }

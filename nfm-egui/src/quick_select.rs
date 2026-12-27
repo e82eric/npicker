@@ -169,17 +169,6 @@ impl QuickSelect {
         format!("{prefix}  ·  {} hints", self.visible_hints().count())
     }
 
-    pub fn paged_view(mut view: SnapshotView, down: bool) -> SnapshotView {
-        let height = u64::from(view.viewport_rows);
-        let max_top = view.total_rows.saturating_sub(height);
-        view.viewport_top = if down {
-            view.viewport_top.saturating_add(height).min(max_top)
-        } else {
-            view.viewport_top.saturating_sub(height).min(max_top)
-        };
-        view
-    }
-
     /// The same hints a page up or down, for the same purpose: see `at`.
     pub fn paged(
         &self,
@@ -187,7 +176,7 @@ impl QuickSelect {
         read: impl FnMut(u64) -> Option<TextRow>,
         visible: impl FnMut(SnapshotCell) -> bool,
     ) -> Option<Self> {
-        self.at(Self::paged_view(self.view, down), read, visible)
+        self.at(self.view.paged(down), read, visible)
     }
 
     /// The same hints built again at `view` of the same document: the same
@@ -256,24 +245,37 @@ impl QuickSelect {
     ) -> Option<Self> {
         // Matches whose start is above the viewport are excluded rather than
         // mislabeled.
-        let mut ranges = crate::copy_mode::matches_in_view(view, patterns, read, visible)?;
+        let ranges = crate::copy_mode::matches_in_view(view, patterns, read, visible)?;
+        let quick = Self::of_matches(generation, from_copy, view, ranges, alphabet);
+        Some(Self { patterns: patterns.to_vec(), ..quick })
+    }
+
+    /// Hint these matches in `view`, first to last, which the host found: see
+    /// `matches_in_view`. It finds others for another view.
+    pub fn of_matches(
+        generation: u64,
+        from_copy: bool,
+        view: SnapshotView,
+        mut ranges: Vec<SnapshotCellRange>,
+        alphabet: &Alphabet,
+    ) -> Self {
         // Prefer the most recent output. Decorations expect newest first.
         ranges.reverse();
         let labels = labels(&alphabet.0, ranges.len());
-        Some(Self {
+        Self {
             generation,
             from_copy,
             view,
             prefix: String::new(),
             purpose: Purpose::Navigate,
             alphabet: alphabet.clone(),
-            patterns: patterns.to_vec(),
+            patterns: Vec::new(),
             hints: ranges
                 .into_iter()
                 .zip(labels)
                 .map(|(range, label)| Hint { range, label })
                 .collect(),
-        })
+        }
     }
 
     pub fn type_text(&mut self, text: &str) -> Option<SnapshotCell> {
@@ -414,15 +416,15 @@ mod tests {
             columns: 20,
             ..Default::default()
         };
-        assert_eq!(QuickSelect::paged_view(view, true).viewport_top, 5);
-        let up = QuickSelect::paged_view(view, false);
+        assert_eq!(view.paged(true).viewport_top, 5);
+        let up = view.paged(false);
         assert_eq!(up.viewport_top, 1);
-        assert_eq!(QuickSelect::paged_view(up, false).viewport_top, 0);
+        assert_eq!(up.paged(false).viewport_top, 0);
         let short = SnapshotView {
             total_rows: 2,
             ..view
         };
-        assert_eq!(QuickSelect::paged_view(short, true).viewport_top, 0);
+        assert_eq!(short.paged(true).viewport_top, 0);
         let read = |row| {
             Some(TextRow {
                 text: format!("row{row}"),
