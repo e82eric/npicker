@@ -4957,6 +4957,173 @@ mod key_tests {
         assert!(!mode.pending_g);
     }
 
+    /// What comes of the last of the keys that type `typed`, in words. `^` is
+    /// Ctrl for the key after it.
+    fn typed(mode: &mut CopyMode, typed: &str) -> String {
+        let mut done = String::new();
+        let mut ctrl = false;
+        for c in typed.chars() {
+            if c == '^' {
+                ctrl = true;
+                continue;
+            }
+            // As egui names the keys of a US keyboard.
+            let (key, shift) = match c {
+                'a'..='z' => (Key::Letter(c.to_ascii_uppercase()), false),
+                'A'..='Z' => (Key::Letter(c), true),
+                '0'..='9' => (Key::Digit(c as u8 - b'0'), false),
+                ')' => (Key::Digit(0), true),
+                '#' => (Key::Digit(3), true),
+                '$' => (Key::Digit(4), true),
+                '%' => (Key::Digit(5), true),
+                '*' => (Key::Digit(8), true),
+                '(' => (Key::Digit(9), true),
+                '-' => (Key::Minus, false),
+                '_' => (Key::Minus, true),
+                '+' => (Key::Plus, true),
+                ';' => (Key::Semicolon, false),
+                ',' => (Key::Comma, false),
+                '<' => (Key::Comma, true),
+                '>' => (Key::Period, true),
+                '/' => (Key::Slash, false),
+                '?' => (Key::Questionmark, true),
+                '\'' => (Key::Quote, false),
+                '"' => (Key::Quote, true),
+                '`' => (Key::Backtick, false),
+                '[' => (Key::OpenBracket, false),
+                ']' => (Key::CloseBracket, false),
+                '{' => (Key::OpenCurlyBracket, true),
+                '}' => (Key::CloseCurlyBracket, true),
+                '\x1b' => (Key::Escape, false),
+                _ => unreachable!(),
+            };
+            let modifiers = Modifiers { ctrl, shift, ..Modifiers::NONE };
+            done = said(mode.input(&Event::Key { key, modifiers }));
+            if !ctrl && c != '\x1b' {
+                let of_text = said(mode.input(&Event::Text(c.into())));
+                if of_text != "nothing" {
+                    done = of_text;
+                }
+            }
+            ctrl = false;
+        }
+        done
+    }
+
+    fn said(action: CopyAction) -> String {
+        let object = |object: WordObject, kind| match kind {
+            CopyTextObject::Word(big) => format!("{object:?} word {big}"),
+            CopyTextObject::Quote(quote) => format!("{object:?} {quote}"),
+            CopyTextObject::Delimiter(open, close) => format!("{object:?} {open}{close}"),
+            CopyTextObject::Host(letter) => format!("{object:?} host {letter}"),
+        };
+        let jump = |Jump { target, forward, till }: Jump| format!("to {target} {forward} {till}");
+        match action {
+            CopyAction::None => "nothing".into(),
+            CopyAction::Motion { motion, count, .. } => format!("{motion:?} {count}"),
+            CopyAction::Jump { jump: to, repeat, count } => format!("{} {repeat} {count}", jump(to)),
+            CopyAction::SelectObject { object: of, kind, count } => format!("select {} {count}", object(of, kind)),
+            CopyAction::Yank(YankCommand::Lines(count)) => format!("yank lines {count}"),
+            CopyAction::Yank(YankCommand::RowEnd(count)) => format!("yank to the end {count}"),
+            CopyAction::Yank(YankCommand::Object { object: of, kind, count }) => format!("yank {} {count}", object(of, kind)),
+            CopyAction::Yank(YankCommand::Motion { motion, count, .. }) => format!("yank {motion:?} {count}"),
+            CopyAction::Yank(YankCommand::Jump { jump: to, count }) => format!("yank {} {count}", jump(to)),
+            CopyAction::YankVisual => "yank the selection".into(),
+            CopyAction::HintYank { .. } => "hints".into(),
+            CopyAction::ToggleVisual => "visual".into(),
+            CopyAction::SwapEndpoint => "swap".into(),
+            CopyAction::Scroll { down, count } => format!("scroll {down} {count}"),
+            CopyAction::Position(to) => format!("place {to:?}"),
+            CopyAction::BeginSearch { forward } => format!("search {forward}"),
+            CopyAction::SearchWord { forward, count } => format!("search the word {forward} {count}"),
+            CopyAction::NavigateSearch { reverse, count } => format!("next {reverse} {count}"),
+            CopyAction::OpenLineSplit => "split".into(),
+            CopyAction::Open => "open".into(),
+            CopyAction::Redraw => "redraw".into(),
+            CopyAction::ClearSearch { .. } => "clear".into(),
+            CopyAction::Exit => "exit".into(),
+        }
+    }
+
+    /// Each key that nterm's documentation lists.
+    #[test]
+    fn every_key_does_what_it_is_listed_for() {
+        let motions = [
+            ("h", "Left"), ("j", "Down"), ("k", "Up"), ("l", "Right"),
+            ("w", "ForwardWord"), ("b", "BackwardWord"), ("e", "ForwardWordEnd"),
+            ("W", "ForwardBigWord"), ("B", "BackwardBigWord"), ("E", "ForwardBigWordEnd"),
+            ("ge", "PreviousWordEnd"), ("gE", "PreviousBigWordEnd"),
+            ("$", "LastNonblank"), ("_", "LineNonblank"), ("+", "NextLineNonblank"), ("-", "PreviousLineNonblank"),
+            ("gg", "ScrollbackTop"), ("G", "ScrollbackBottom"), ("%", "MatchingBracket"),
+            ("H", "ViewportTop"), ("M", "ViewportMiddle"), ("L", "ViewportBottom"),
+            ("^u", "HalfPageUp"), ("^d", "HalfPageDown"),
+        ];
+        for (keys, motion) in motions {
+            let mut mode = CopyMode::default();
+            assert_eq!(typed(&mut mode, keys), format!("{motion} 1"), "{keys}");
+            assert_eq!(typed(&mut mode, &format!("12{keys}")), format!("{motion} 12"), "12{keys}");
+            assert_eq!(typed(&mut mode, &format!("v3{keys}")), format!("{motion} 3"), "v3{keys}");
+            let mut mode = CopyMode::default();
+            if keys != "$" {
+                assert_eq!(typed(&mut mode, &format!("y{keys}")), format!("yank {motion} 1"), "y{keys}");
+            }
+        }
+
+        let objects = [
+            ("w", "word false"), ("W", "word true"), ("'", "'"), ("\"", "\""), ("`", "`"),
+            ("(", "()"), (")", "()"), ("[", "[]"), ("]", "[]"), ("{", "{}"), ("}", "{}"), ("<", "<>"), (">", "<>"),
+            ("c", "host c"),
+        ];
+        for (key, object) in objects {
+            for (prefix, of) in [("i", "Inner"), ("a", "Around")] {
+                let mut mode = CopyMode::default();
+                mode.set_host_objects(&['c']).unwrap();
+                assert_eq!(typed(&mut mode, &format!("2y{prefix}{key}")), format!("yank {of} {object} 2"), "2y{prefix}{key}");
+                assert_eq!(typed(&mut mode, &format!("v3{prefix}{key}")), format!("select {of} {object} 3"), "v3{prefix}{key}");
+            }
+        }
+
+        let others = [
+            ("0", "RowStart 1"), ("10j", "Down 10"),
+            ("yy", "yank lines 1"), ("2yy", "yank lines 2"), ("y$", "yank to the end 1"), ("y0", "yank RowStart 1"),
+            ("fx", "to x true false false 1"), ("Fx", "to x false false false 1"),
+            ("tx", "to x true true false 1"), ("2Tx", "to x false true false 2"),
+            ("fx;", "to x true false true 1"), ("fx3,", "to x false false true 3"),
+            ("yfx", "yank to x true false 1"), ("yTx", "yank to x false true 1"),
+            ("fxy;", "yank to x true false 1"), ("fxy,", "yank to x false false 1"),
+            ("v", "visual"), ("V", "visual"), ("^q", "visual"), ("vy", "yank the selection"),
+            ("vo", "swap"), ("vO", "swap"), ("o", "nothing"), ("Y", "hints"),
+            ("2^e", "scroll true 2"), ("^y", "scroll false 1"),
+            ("zt", "place Top"), ("zz", "place Center"), ("zb", "place Bottom"),
+            ("/", "search true"), ("?", "search false"),
+            ("*", "search the word true 1"), ("2#", "search the word false 2"),
+            ("n", "next false 1"), ("2N", "next true 2"),
+            ("^b", "split"), ("v\x1b", "redraw"), ("y\x1b", "nothing"), ("\x1b", "exit"),
+        ];
+        for (keys, done) in others {
+            assert_eq!(typed(&mut CopyMode::default(), keys), done, "{keys:?}");
+        }
+        for (key, visual_mode) in [("v", VisualMode::Characterwise), ("V", VisualMode::Linewise), ("^q", VisualMode::Blockwise)] {
+            let mut mode = CopyMode::default();
+            typed(&mut mode, key);
+            assert_eq!((mode.visual_anchor, mode.visual_mode), (Some(CellPosition::default()), visual_mode));
+        }
+        // Those that type nothing, and the one that this writes as Ctrl.
+        let more = [
+            (Key::ArrowLeft, Modifiers::NONE, "Left 1"),
+            (Key::ArrowDown, Modifiers::NONE, "Down 1"),
+            (Key::ArrowUp, Modifiers::NONE, "Up 1"),
+            (Key::ArrowRight, Modifiers::NONE, "Right 1"),
+            (Key::PageUp, Modifiers::NONE, "PageUp 1"),
+            (Key::PageDown, Modifiers::NONE, "PageDown 1"),
+            (Key::Enter, Modifiers::NONE, "open"),
+            (Key::Digit(6), Modifiers::SHIFT, "FirstNonblank 1"),
+        ];
+        for (key, modifiers, done) in more {
+            assert_eq!(said(CopyMode::default().input(&Event::Key { key, modifiers })), done);
+        }
+    }
+
     #[test]
     fn next_copy_motions_and_digits_have_distinct_bindings() {
         let shift = Modifiers::SHIFT;
