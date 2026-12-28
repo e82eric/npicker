@@ -10,6 +10,7 @@ supply the stores, search, pickers and previews.
 | `nfm-copy-mode` | Copy mode without a window: its keys, motions, selections and search |
 | `nfm-lines` | Styled rows of text and the pictures among them as plain data |
 | `nfm-line-renderer` | Draws those rows with wgpu, in a font that its host has. NFM does not use it yet; nterm does |
+| `nfm-page-renderer` | Draws text previews and output pages with that, on threads of their own, for a host that has egui with wgpu. nterm is one |
 | `nfm-search-core` | Compact UTF-8 item stores, published snapshots and parallel fuzzy search |
 | `nfm-file-system` | Background filesystem walker and its search store |
 | [`nfm-picker-sources`](nfm-picker-sources/README.md) | Shared picker item sources and command sources |

@@ -1,0 +1,26 @@
+[package]
+name = "nfm-page-renderer"
+version = "0.1.0"
+edition = "2024"
+description = "Draws NFM's text previews and output pages with nfm-line-renderer, for hosts that have egui with wgpu"
+
+[features]
+# For a host's tests: a page made by hand, frames that can be read back, and threads that
+# are held or fail.
+inspect = ["nfm-line-renderer/inspect"]
+
+[dependencies]
+egui = { version = "=0.36.2", default-features = false }
+egui-wgpu = { version = "=0.36.2", default-features = false }
+nfm-egui = { path = "../nfm-egui", default-features = false }
+nfm-lines = { path = "../nfm-lines" }
+nfm-line-renderer = { path = "../nfm-line-renderer" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Media"] }
+
+[dev-dependencies]
+nfm-line-renderer = { path = "../nfm-line-renderer", features = ["inspect"] }
+nfm-output = { path = "../nfm-output" }
+pollster = "0.4"
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "vulkan"] }

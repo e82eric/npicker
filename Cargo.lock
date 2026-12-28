@@ -1590,6 +1590,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nfm-page-renderer"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "nfm-egui",
+ "nfm-line-renderer",
+ "nfm-lines",
+ "nfm-output",
+ "pollster",
+ "wgpu",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nfm-picker-sources"
 version = "0.1.0"
 dependencies = [

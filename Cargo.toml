@@ -9,6 +9,7 @@ members = [
     "nfm-copy-mode",
     "nfm-lines",
     "nfm-line-renderer",
+    "nfm-page-renderer",
     "nfm-egui",
     "nfm-egui-demo",
     "nfm-cli",
