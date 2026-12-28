@@ -7,7 +7,7 @@ use std::sync::Arc;
 /// resources of its `egui_wgpu::Renderer`: nothing is painted without it.
 pub struct Compositor {
     /// Pixel for pixel, and then a miniature by its reads along each side.
-    pipelines: Vec<wgpu::RenderPipeline>,
+    pipelines: [wgpu::RenderPipeline; 1 + MOST_READS],
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     smooth: wgpu::Sampler,
@@ -107,9 +107,8 @@ fn reads(pane: [f32; 2], shown: [f32; 2]) -> usize {
 }
 
 impl Compositor {
-    /// For windows of `format`. Without `miniatures` there is less of it to make, and
-    /// `miniature` paints as if each pixel were one of the frame's.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, miniatures: bool) -> Self {
+    /// For windows of `format`.
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Frame composition"),
             entries: &[
@@ -142,7 +141,7 @@ impl Compositor {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: IMMEDIATE_SIZE,
         });
-        let pipeline = |reads| {
+        let pipelines = std::array::from_fn(|reads| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Frame composition"),
                 source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{}", read(reads)).into()),
@@ -174,8 +173,7 @@ impl Compositor {
                 multiview_mask: None,
                 cache: None,
             })
-        };
-        let pipelines = (0..=if miniatures { MOST_READS } else { 0 }).map(pipeline).collect();
+        });
         // Frames keep their pixel size while a pane resizes, so sampling is 1:1.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Frame composition"),
@@ -301,7 +299,7 @@ impl FramePainter {
             _padding: [0.0; 3],
         };
         let reads = shrunk.map_or(0, |pane| reads(pane.size, [width, height]));
-        pass.set_pipeline(&compositor.pipelines[reads.min(compositor.pipelines.len() - 1)]);
+        pass.set_pipeline(&compositor.pipelines[reads]);
         pass.set_bind_group(0, &*group, &[]);
         pass.set_immediates(0, as_bytes(&immediates));
         pass.draw(0..3, 0..1);
