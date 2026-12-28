@@ -1,0 +1,11 @@
+.box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.box.a { stroke: var(--a); } .box.b { stroke: var(--b); } .box.c { stroke: var(--c); }
+.group { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.group.a { stroke: var(--a); } .group.b { stroke: var(--b); } .group.c { stroke: var(--c); }
+.name { font-size: 14px; font-weight: 600; text-anchor: middle; }
+.note { font-size: 11.5px; fill: var(--muted); text-anchor: middle; }
+.edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.edge.a { stroke: var(--a); } .edge.b { stroke: var(--b); } .edge.c { stroke: var(--c); }
+.edge.back { stroke-dasharray: 5 4; }
+.on-edge { font-size: 11.5px; fill: var(--muted); text-anchor: middle; }
+.life { stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 3 5; }

@@ -3,10 +3,11 @@ name = "nfm-markdown"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Markdown laid out as NFM styled documents"
+description = "Markdown laid out as documents of plain data"
 
 [dependencies]
-nfm-egui = { path = "../nfm-egui" }
+nfm-lines = { path = "../nfm-lines" }
+nfm-figure = { path = "../nfm-figure" }
 pulldown-cmark = { version = "0.13", default-features = false }
 two-face = "0.5.2"
 unicode-segmentation = "1.13"

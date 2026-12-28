@@ -8,3 +8,4 @@ description = "Runs a program and shows what it prints in an NFM output page"
 nfm-egui = { path = "../nfm-egui" }
 nfm-preview-command = { path = "../nfm-preview-command" }
 nfm-markdown = { path = "../nfm-markdown" }
+nfm-lines = { path = "../nfm-lines" }

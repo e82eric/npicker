@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod styled;
+
 /// How often what was printed so far is shown.
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 /// The most that is kept of what the program prints. It is stopped past this.
@@ -241,18 +243,16 @@ pub fn document(format: Format, text: &[u8], notes: &[String]) -> Arc<StyledDocu
         }
         Format::Markdown => {
             let mut writer = nfm_markdown::DocumentWriter::default();
-            writer.markdown(
-                &String::from_utf8_lossy(text),
-                &nfm_markdown::Theme::default(),
-            );
-            let dim = nfm_egui::styled_document::Style {
-                flags: nfm_markdown::FAINT,
+            let text = String::from_utf8_lossy(text);
+            writer.markdown(&text, &nfm_markdown::Theme::default(), &|_| None);
+            let dim = nfm_lines::Style {
+                flags: nfm_lines::Style::FAINT,
                 ..Default::default()
             };
             for note in notes {
                 writer.line_of(note, dim);
             }
-            writer.finish()
+            styled::styled(&writer.finish().0)
         }
     }
 }

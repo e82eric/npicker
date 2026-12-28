@@ -1,72 +1,113 @@
-//! Builds styled documents a line at a time, and lays markdown out as them.
-//! A preview or an output page wraps the lines to its width, and copy mode
-//! and quick select work on them.
-use nfm_egui::egui::Color32;
-use nfm_egui::styled_document::{
-    ColumnStyleRun, DocumentBuilder, DocumentRange, LineFormat, Position, Style, StyledDocument,
-};
+//! Builds documents a line at a time, and lays markdown out as them. They are plain data:
+//! whoever shows one wraps its lines to the page's width.
+use nfm_figure::Figure;
+use nfm_lines::document::{Document, Drawing, Paragraph};
+use nfm_lines::{CELL, Color, Span, Style, Styles, Text, Underline};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use two_face::re_exports::syntect::easy::HighlightLines;
 use two_face::re_exports::syntect::highlighting::FontStyle;
 use two_face::re_exports::syntect::parsing::SyntaxSet;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub const BOLD: u8 = 1;
-pub const ITALIC: u8 = 2;
-pub const STRIKE: u8 = 4;
-pub const FAINT: u8 = 32;
+/// Red, green and blue.
+pub type Rgb = [u8; 3];
 
-/// Colors for markdown; `None` uses the preview's text color.
-#[derive(Clone, Debug)]
+/// How markdown looks; `None` is the page's own color.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
-    pub text: Option<Color32>,
+    pub text: Option<Rgb>,
     /// Headings by level, the last repeating for deeper levels.
-    pub headings: Vec<Color32>,
+    pub headings: Vec<Rgb>,
+    /// How large headings are by level, in hundredths of the text. Deeper levels are as
+    /// large as that.
+    pub heading_sizes: Vec<u16>,
+    /// The line across the page under a heading of the first two levels.
+    /// `None` underlines the first level's text instead.
+    pub heading_line: Option<Rgb>,
+    /// The room under a heading, in hundredths of a row, in place of the blank row that
+    /// is there with none. It is nearer to what it is the heading of than to what is above.
+    pub heading_space: u16,
     /// Inline code, and fenced code that isn't highlighted.
-    pub code: Color32,
-    pub code_background: Option<Color32>,
+    pub code: Rgb,
+    pub code_background: Option<Rgb>,
     /// Behind inline code, which fenced code does not share: many to a
     /// paragraph are loud with both a color and a background.
-    pub inline_code_background: Option<Color32>,
+    pub inline_code_background: Option<Rgb>,
     /// The bat theme fenced code is highlighted with, such as `gruvbox-dark`; `None`,
     /// an unknown theme, or a language bat doesn't know leaves it in `code`.
     pub code_theme: Option<String>,
-    pub link: Color32,
-    pub quote: Color32,
-    pub marker: Color32,
+    pub link: Rgb,
+    pub quote: Rgb,
+    pub marker: Rgb,
     /// The bars and titles of alerts: note, tip, important, warning, caution.
-    pub alerts: [Color32; 5],
+    pub alerts: [Rgb; 5],
     /// Whether a link's address is shown after its text.
     pub link_destinations: bool,
+    /// What diagrams are drawn in. `None` is for who shows no figures: a fence of `svg` is
+    /// code then, and a picture its description.
+    pub figures: Option<nfm_figure::Colors>,
 }
+
+/// The files a document can show pictures from: the bytes of the one a
+/// picture's address names, if there is one.
+pub type Files<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+
 impl Default for Theme {
     fn default() -> Self {
         Self {
             text: None,
-            headings: vec![
-                Color32::from_rgb(0xfa, 0xbd, 0x2f),
-                Color32::from_rgb(0x83, 0xa5, 0x98),
-                Color32::from_rgb(0x8e, 0xc0, 0x7c),
-            ],
-            code: Color32::from_rgb(0xfe, 0x80, 0x19),
-            code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
-            inline_code_background: Some(Color32::from_rgb(0x32, 0x30, 0x2f)),
+            headings: vec![[0xfa, 0xbd, 0x2f], [0x83, 0xa5, 0x98], [0x8e, 0xc0, 0x7c]],
+            heading_sizes: Vec::new(),
+            heading_line: None,
+            heading_space: 0,
+            code: [0xfe, 0x80, 0x19],
+            code_background: Some([0x32, 0x30, 0x2f]),
+            inline_code_background: Some([0x32, 0x30, 0x2f]),
             code_theme: Some("gruvbox-dark".into()),
-            link: Color32::from_rgb(0x83, 0xa5, 0x98),
-            quote: Color32::from_rgb(0xa8, 0x99, 0x84),
-            marker: Color32::from_rgb(0xa8, 0x99, 0x84),
+            link: [0x83, 0xa5, 0x98],
+            quote: [0xa8, 0x99, 0x84],
+            marker: [0xa8, 0x99, 0x84],
             alerts: [
-                Color32::from_rgb(0x83, 0xa5, 0x98),
-                Color32::from_rgb(0xb8, 0xbb, 0x26),
-                Color32::from_rgb(0xd3, 0x86, 0x9b),
-                Color32::from_rgb(0xfa, 0xbd, 0x2f),
-                Color32::from_rgb(0xfb, 0x49, 0x34),
+                [0x83, 0xa5, 0x98],
+                [0xb8, 0xbb, 0x26],
+                [0xd3, 0x86, 0x9b],
+                [0xfa, 0xbd, 0x2f],
+                [0xfb, 0x49, 0x34],
             ],
             link_destinations: true,
+            figures: None,
+        }
+    }
+}
+
+fn of(color: Option<Rgb>) -> Color {
+    color.map_or(Color::Default, Color::Rgb)
+}
+
+/// How the lines being written are laid out: see `Paragraph`.
+#[derive(Clone)]
+struct Format {
+    words: bool,
+    hang: Vec<(String, Style)>,
+    fill: Option<Style>,
+    size: u16,
+    rule: Option<Rgb>,
+    space: u16,
+}
+
+impl Default for Format {
+    fn default() -> Self {
+        Self {
+            words: false,
+            hang: Vec::new(),
+            fill: None,
+            size: CELL as u16,
+            rule: None,
+            space: 0,
         }
     }
 }
@@ -74,43 +115,61 @@ impl Default for Theme {
 /// Writes a document a line at a time.
 #[derive(Default)]
 pub struct DocumentWriter {
-    builder: DocumentBuilder,
-    lines: usize,
+    document: Document,
+    styles: Styles,
+    figures: Vec<Figure>,
     current: Vec<(String, Style)>,
-    /// The length in bytes of the last line ended.
-    last_len: usize,
     /// Whether the last line ended was empty, so blank lines don't repeat.
     blank: bool,
-    /// How the lines being written are laid out.
-    format: LineFormat,
-    /// The lines ended, for tests: nfm lays documents out only for previews.
+    format: Format,
+    /// The lines ended, for tests.
     #[cfg(test)]
     rows: Vec<Vec<(String, Style)>>,
 }
+
 impl DocumentWriter {
-    /// The index of the line being written.
-    pub fn line(&self) -> usize {
-        self.lines
-    }
-    /// The length in bytes of the last line ended, for a range ending there.
-    pub fn last_line_len(&self) -> usize {
-        self.last_len
-    }
     /// Each line's text so far.
     #[cfg(test)]
     pub(crate) fn texts(&self) -> Vec<String> {
-        self.rows
-            .iter()
-            .map(|row| row.iter().map(|(text, _)| text.as_str()).collect())
-            .collect()
+        let text = |row: &Vec<(String, Style)>| row.iter().map(|(text, _)| text.as_str()).collect();
+        self.rows.iter().map(text).collect()
     }
-    /// Appends `text` to the current line; tabs become spaces and line breaks are
-    /// dropped.
+
+    /// Has the lines ended from here this large, in hundredths of the text.
+    fn set_size(&mut self, size: u16) {
+        self.format.size = size;
+    }
+
+    /// What the lines ended from here have under them: a line across the page, and room.
+    fn set_foot(&mut self, rule: Option<Rgb>, space: u16) {
+        (self.format.rule, self.format.space) = (rule, space);
+    }
+
+    /// Whether the lines ended from here break between words rather than
+    /// wherever the row ends.
+    fn set_word_wrap(&mut self, words: bool) {
+        self.format.words = words;
+    }
+
+    /// What the rows after the first start with, of the lines ended from
+    /// here: an indent the line's text hangs under.
+    fn set_hang(&mut self, hang: Vec<(String, Style)>) {
+        self.format.hang = hang;
+    }
+
+    /// Styles the cells from the end of the lines ended from here to the
+    /// page's edge.
+    fn set_fill(&mut self, fill: Option<Style>) {
+        self.format.fill = fill;
+    }
+
+    /// Appends `text` to the current line; tabs become spaces, and what is no text is
+    /// dropped, line breaks too.
     pub fn push(&mut self, text: &str, style: Style) {
         let text: String = text
             .chars()
-            .filter(|c| *c != '\r' && *c != '\n')
             .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
             .collect();
         if text.is_empty() {
             return;
@@ -120,99 +179,123 @@ impl DocumentWriter {
             _ => self.current.push((text, style)),
         }
     }
+
     /// Ends the current line, empty or not.
     pub fn end_line(&mut self) {
-        let mut text = String::new();
-        let mut columns = Vec::new();
-        let mut styles = Vec::new();
-        let mut x = 0;
+        self.end_line_with(None);
+    }
+
+    fn end_line_with(&mut self, figure: Option<Drawing>) {
+        let line = std::mem::take(&mut self.current);
         #[cfg(test)]
-        self.rows.push(self.current.clone());
-        for (segment, style) in std::mem::take(&mut self.current) {
-            let start = x;
-            for grapheme in segment.graphemes(true) {
-                columns.extend(std::iter::repeat_n(x, grapheme.len()));
-                x += UnicodeWidthStr::width(grapheme).max(1) as u32;
+        self.rows.push(line.clone());
+        self.blank = line.is_empty() && figure.is_none();
+        let Format {
+            words,
+            hang,
+            fill,
+            size,
+            rule,
+            space,
+        } = self.format.clone();
+        let paragraph = Paragraph {
+            spans: self.spans(&line),
+            words,
+            hang: self.spans(&hang),
+            fill: fill.map_or(0, |fill| self.styles.place(fill)),
+            size,
+            rule,
+            space,
+            figure,
+        };
+        self.document.paragraphs.push(paragraph);
+    }
+
+    fn spans(&mut self, text: &[(String, Style)]) -> Vec<Span> {
+        let mut spans = Vec::new();
+        for (text, style) in text {
+            let style = self.styles.place(*style);
+            for grapheme in text.graphemes(true) {
+                let single = grapheme.chars().nth(1).is_none();
+                let text = match (UnicodeWidthStr::width(grapheme).clamp(1, 2), single) {
+                    (1, true) => Text::Narrow(grapheme.into()),
+                    (_, true) => Text::Wide(grapheme.into()),
+                    (cells, false) => Text::Cluster {
+                        text: grapheme.into(),
+                        cells: cells as u8,
+                    },
+                };
+                nfm_lines::push(
+                    &mut spans,
+                    Span {
+                        style,
+                        link: 0,
+                        text,
+                    },
+                );
             }
-            text.push_str(&segment);
-            styles.push(ColumnStyleRun {
-                columns: start..x,
-                style,
-            });
         }
-        self.blank = text.is_empty();
-        self.last_len = text.len();
-        // Every row here is well formed, so this cannot fail.
-        let _ = self
-            .builder
-            .push_line(&text, &columns, &styles, &self.format);
-        self.lines += 1;
+        spans
     }
-    /// Whether the lines ended from here break between words rather than
-    /// wherever the row ends.
-    pub fn set_word_wrap(&mut self, word_wrap: bool) {
-        self.format.word_wrap = word_wrap;
+
+    /// Ends the current line as `figure`, after what the line starts with.
+    fn figure(&mut self, figure: Figure) {
+        let drawing = Drawing {
+            number: self.figures.len() as u64,
+            size: figure.size,
+        };
+        self.figures.push(figure);
+        self.end_line_with(Some(drawing));
     }
-    /// What the rows after the first start with, of the lines ended from
-    /// here: an indent the line's text hangs under.
-    pub fn set_hang(&mut self, hang: Vec<(String, Style)>) {
-        self.format.hang = hang;
-    }
-    /// Styles the cells from the end of the lines ended from here to the
-    /// pane's edge.
-    pub fn set_fill(&mut self, fill: Option<Style>) {
-        self.format.fill = fill;
-    }
+
     /// Ends the current line with a rule in `style` from its end to the
-    /// pane's edge.
-    pub fn rule(&mut self, style: Style) {
-        let fill = self.format.fill.replace(Style {
-            flags: style.flags | STRIKE,
+    /// page's edge.
+    fn rule(&mut self, style: Style) {
+        let fill = Style {
+            flags: style.flags | Style::STRIKETHROUGH,
             ..style
-        });
+        };
+        let fill = self.format.fill.replace(fill);
         self.end_line();
         self.format.fill = fill;
         self.blank = false;
     }
+
     /// Ends the current line if it has text.
     pub fn finish_line(&mut self) {
         if !self.current.is_empty() {
             self.end_line();
         }
     }
+
     /// Ends the current line and leaves one blank line, unless the document is
     /// empty or already ends with one.
     pub fn blank_line(&mut self) {
         self.finish_line();
-        if self.lines > 0 && !self.blank {
+        if !self.document.paragraphs.is_empty() && !self.blank {
             self.end_line();
         }
     }
+
     /// A whole line of `text` in `style`.
     pub fn line_of(&mut self, text: &str, style: Style) {
         self.finish_line();
         self.push(text, style);
         self.end_line();
     }
-    /// Lays out `markdown` from the start of a line.
-    pub fn markdown(&mut self, markdown: &str, theme: &Theme) {
-        self.finish_line();
-        Markdown::new(self, theme).render(markdown);
-    }
-    pub fn finish(mut self) -> Arc<StyledDocument> {
-        self.finish_line();
-        self.builder.finish()
-    }
-}
 
-/// The range covering line `line`, `len` bytes long.
-pub fn line_range(line: usize, len: usize) -> DocumentRange {
-    DocumentRange {
-        start: Position { line, byte: 0 },
-        end: Position {
-            line,
-            byte: len.saturating_sub(1),
-        },
+    /// Lays out `markdown` from the start of a line. The pictures in it are those of
+    /// `files`. One that is not there, or is no picture, is its description.
+    pub fn markdown(&mut self, markdown: &str, theme: &Theme, files: Files<'_>) {
+        self.finish_line();
+        Markdown::new(self, theme, files).render(markdown);
+    }
+
+    /// The document, and its figures: `Drawing::number` is the place of one among them.
+    pub fn finish(mut self) -> (Document, Vec<Figure>) {
+        self.finish_line();
+        self.document.styles = self.styles.list;
+        (self.document, self.figures)
     }
 }
 
@@ -242,7 +325,7 @@ fn highlighter(language: &str, theme: Option<&str>) -> Option<HighlightLines<'st
 enum Block {
     /// A bar down the side. A plain quote's text is in the quote color; an
     /// alert's is not.
-    Quote { bar: Color32, plain: bool },
+    Quote { bar: Rgb, plain: bool },
     /// A list: its next number if it is numbered, and the width of the
     /// current item's marker, which the item's other lines are indented by.
     List { next: Option<u64>, width: usize },
@@ -261,10 +344,21 @@ struct Link {
     text: String,
     image: bool,
 }
+/// A picture there is a file for, whose description is being read.
+struct Picture<'a> {
+    address: String,
+    bytes: Vec<u8>,
+    description: String,
+    colors: &'a nfm_figure::Colors,
+}
 
 struct Markdown<'a> {
     out: &'a mut DocumentWriter,
     theme: &'a Theme,
+    files: Files<'a>,
+    picture: Option<Picture<'a>>,
+    /// The fence of `svg` being read, and what it is drawn in.
+    svg: Option<(String, &'a nfm_figure::Colors)>,
     flags: u8,
     heading: Option<HeadingLevel>,
     links: Vec<Link>,
@@ -278,6 +372,12 @@ struct Markdown<'a> {
     /// A blank line is owed before the next line, with the bars of the
     /// quotes that line is in.
     gap: bool,
+    /// The last line is a heading with its own room under it, which the next
+    /// block has in place of the blank line.
+    headed: bool,
+    /// The last line is a paragraph's or a list's text, which a diagram goes
+    /// right under: it has a margin of its own.
+    told: bool,
     /// Inside an HTML comment, which can end in a later piece of HTML.
     comment: bool,
     /// Inside a front matter block.
@@ -300,10 +400,13 @@ fn cell_width(cell: &[(String, Style)]) -> usize {
 }
 
 impl<'a> Markdown<'a> {
-    fn new(out: &'a mut DocumentWriter, theme: &'a Theme) -> Self {
+    fn new(out: &'a mut DocumentWriter, theme: &'a Theme, files: Files<'a>) -> Self {
         Self {
             out,
             theme,
+            files,
+            picture: None,
+            svg: None,
             flags: 0,
             heading: None,
             links: Vec::new(),
@@ -313,6 +416,8 @@ impl<'a> Markdown<'a> {
             marker: None,
             table: None,
             gap: false,
+            headed: false,
+            told: false,
             comment: false,
             metadata: false,
             term: false,
@@ -343,52 +448,55 @@ impl<'a> Markdown<'a> {
 
     fn style(&self) -> Style {
         let mut style = Style {
-            foreground: self.theme.text,
+            foreground: of(self.theme.text),
             flags: self.flags,
             ..Default::default()
         };
         if let Some(level) = self.heading {
             let index = level as usize - 1;
-            style.foreground = self
+            style.foreground = of(self
                 .theme
                 .headings
                 .get(index)
                 .or(self.theme.headings.last())
-                .copied();
+                .copied());
             // The levels past the sizes and colors are told apart by weight.
             style.flags |= match level {
-                HeadingLevel::H5 => BOLD | ITALIC,
-                HeadingLevel::H6 => BOLD | FAINT,
-                _ => BOLD,
+                HeadingLevel::H4 => Style::BOLD | Style::ITALIC,
+                HeadingLevel::H5 => Style::ITALIC,
+                HeadingLevel::H6 => Style::BOLD | Style::FAINT,
+                _ => Style::BOLD,
             };
-            style.underline = level == HeadingLevel::H1;
+            if level == HeadingLevel::H1 && self.theme.heading_line.is_none() {
+                style.underline = Underline::Single;
+            }
         } else if !self.links.is_empty() {
-            style.foreground = Some(self.theme.link);
-            style.underline = true;
+            style.foreground = Color::Rgb(self.theme.link);
+            style.underline = Underline::Single;
         } else if self
             .blocks
             .iter()
             .any(|block| matches!(block, Block::Quote { plain: true, .. }))
         {
-            style.foreground = Some(self.theme.quote);
+            style.foreground = Color::Rgb(self.theme.quote);
         }
         if self.term {
-            style.flags |= BOLD;
+            style.flags |= Style::BOLD;
         }
         style
     }
 
     fn marker_style(&self) -> Style {
         Style {
-            foreground: Some(self.theme.marker),
+            foreground: Color::Rgb(self.theme.marker),
             ..Default::default()
         }
     }
 
     fn code_style(&self) -> Style {
         Style {
-            foreground: Some(self.theme.code),
-            background: self.theme.code_background,
+            foreground: Color::Rgb(self.theme.code),
+            background: of(self.theme.code_background),
             ..Default::default()
         }
     }
@@ -396,7 +504,7 @@ impl<'a> Markdown<'a> {
     /// The background of a code block's rows, out to the pane's edge.
     fn code_fill(&self) -> Option<Style> {
         self.theme.code_background.map(|background| Style {
-            background: Some(background),
+            background: Color::Rgb(background),
             ..Default::default()
         })
     }
@@ -411,7 +519,7 @@ impl<'a> Markdown<'a> {
                 Block::Quote { bar, .. } => (
                     "│ ".to_string(),
                     Style {
-                        foreground: Some(*bar),
+                        foreground: Color::Rgb(*bar),
                         ..Default::default()
                     },
                 ),
@@ -433,12 +541,10 @@ impl<'a> Markdown<'a> {
         self.out.set_hang(Vec::new());
         self.out.set_word_wrap(true);
         self.out.set_fill(None);
-        if std::mem::take(&mut self.gap) && self.out.lines > 0 {
-            let quoted = self
-                .blocks
-                .iter()
-                .any(|block| matches!(block, Block::Quote { .. }));
-            if quoted {
+        self.told = false;
+        let headed = std::mem::take(&mut self.headed);
+        if std::mem::take(&mut self.gap) && !headed && !self.out.document.paragraphs.is_empty() {
+            if self.quoted() {
                 // The quote's bar runs through the gap.
                 for (text, style) in &indent {
                     self.out.push(text, *style);
@@ -492,13 +598,39 @@ impl<'a> Markdown<'a> {
         self.shown(text, style);
     }
 
+    /// Whether the line being written is in a quote, and starts with its bar.
+    fn quoted(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, Block::Quote { .. }))
+    }
+
     /// Ends the block being written, leaving a blank line before the next.
     fn end_block(&mut self) {
         self.out.finish_line();
         self.gap = true;
+        self.headed = false;
+        self.told = false;
     }
 
     fn event(&mut self, event: Event<'_>) {
+        if let Some(picture) = &mut self.picture {
+            match event {
+                Event::End(TagEnd::Image) => self.end_picture(),
+                Event::Text(text) | Event::Code(text) => picture.description.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => picture.description.push(' '),
+                _ => {}
+            }
+            return;
+        }
+        if let Some((svg, _)) = &mut self.svg {
+            match event {
+                Event::End(TagEnd::CodeBlock) => self.end_svg(),
+                Event::Text(text) => svg.push_str(&text),
+                _ => {}
+            }
+            return;
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -507,13 +639,15 @@ impl<'a> Markdown<'a> {
             Event::Text(text) => self.text(&text),
             Event::Code(code) | Event::InlineMath(code) | Event::DisplayMath(code) => {
                 let style = Style {
-                    background: self.theme.inline_code_background,
+                    background: of(self.theme.inline_code_background),
                     ..self.code_style()
                 };
                 self.shown(&code, style);
             }
             Event::Html(html) => self.html(&html, true),
             Event::InlineHtml(html) => self.html(&html, false),
+            // After a figure, which ended its line.
+            Event::SoftBreak if self.table.is_none() && self.out.current.is_empty() => {}
             Event::SoftBreak => self.text(" "),
             Event::HardBreak if self.table.is_some() => self.text(" "),
             Event::HardBreak => {
@@ -547,12 +681,78 @@ impl<'a> Markdown<'a> {
             }
             Event::FootnoteReference(name) => {
                 let style = Style {
-                    foreground: Some(self.theme.link),
+                    foreground: Color::Rgb(self.theme.link),
                     ..Default::default()
                 };
                 self.shown(&format!("[{name}]"), style);
             }
         }
+    }
+
+    /// A figure on lines of its own, in the blocks it is in.
+    fn figure(&mut self, figure: Figure) {
+        self.out.finish_line();
+        self.begin_line();
+        self.out.figure(figure);
+    }
+
+    /// The picture whose description was read. What is not one is said as a
+    /// picture there is no file for is, with why.
+    fn end_picture(&mut self) {
+        let Some(picture) = self.picture.take() else {
+            return;
+        };
+        let Picture {
+            address,
+            bytes,
+            description,
+            colors,
+        } = picture;
+        let path = address.split(['?', '#']).next().unwrap_or_default();
+        match Figure::file(&bytes, path, colors) {
+            Ok(figure) => {
+                for link in &mut self.links {
+                    link.text.push_str(&description);
+                }
+                self.figure(figure);
+            }
+            Err(error) => {
+                let style = self.marker_style();
+                let said = if description.is_empty() {
+                    &address
+                } else {
+                    &description
+                };
+                self.inline(&format!("[image: {said}: {error}]"), style);
+            }
+        }
+    }
+
+    /// The fence of `svg` that was read, drawn. One that is not an SVG is
+    /// shown as the code it is, after why.
+    fn end_svg(&mut self) {
+        let Some((source, colors)) = self.svg.take() else {
+            return;
+        };
+        match Figure::svg(&source, colors) {
+            Ok(figure) => {
+                self.gap &= !self.told;
+                self.figure(figure);
+            }
+            Err(error) => {
+                self.begin_line();
+                let style = Style {
+                    flags: Style::FAINT,
+                    ..self.marker_style()
+                };
+                self.out.push(&format!("svg: {error}"), style);
+                self.out.end_line();
+                self.highlighter = highlighter("xml", self.theme.code_theme.as_deref());
+                self.code_lines(&source);
+                self.highlighter = None;
+            }
+        }
+        self.end_block();
     }
 
     fn code_lines(&mut self, text: &str) {
@@ -569,17 +769,21 @@ impl<'a> Markdown<'a> {
                         let font = highlight.font_style;
                         let color = highlight.foreground;
                         let style = Style {
-                            foreground: Some(Color32::from_rgb(color.r, color.g, color.b)),
+                            foreground: Color::Rgb([color.r, color.g, color.b]),
                             flags: if font.contains(FontStyle::BOLD) {
-                                BOLD
+                                Style::BOLD
                             } else {
                                 0
                             } | if font.contains(FontStyle::ITALIC) {
-                                ITALIC
+                                Style::ITALIC
                             } else {
                                 0
                             },
-                            underline: font.contains(FontStyle::UNDERLINE),
+                            underline: if font.contains(FontStyle::UNDERLINE) {
+                                Underline::Single
+                            } else {
+                                Underline::None
+                            },
                             ..style
                         };
                         self.out.push(piece, style);
@@ -614,7 +818,7 @@ impl<'a> Markdown<'a> {
     /// Front matter, shown as it is written.
     fn metadata_lines(&mut self, text: &str) {
         let style = Style {
-            flags: FAINT,
+            flags: Style::FAINT,
             ..self.marker_style()
         };
         for line in text.lines() {
@@ -654,7 +858,7 @@ impl<'a> Markdown<'a> {
     fn html(&mut self, html: &str, block: bool) {
         let shown = self.without_comments(html);
         let style = Style {
-            flags: FAINT,
+            flags: Style::FAINT,
             ..self.style()
         };
         if block {
@@ -689,7 +893,19 @@ impl<'a> Markdown<'a> {
                 // A heading stands apart from what is above it.
                 self.end_block();
                 self.heading = Some(level);
+                let size = self.theme.heading_sizes.get(level as usize - 1).copied();
                 self.begin_line();
+                let line = self
+                    .theme
+                    .heading_line
+                    .filter(|_| matches!(level, HeadingLevel::H1 | HeadingLevel::H2));
+                let space = if self.quoted() {
+                    0
+                } else {
+                    self.theme.heading_space
+                };
+                self.out.set_size(size.unwrap_or(CELL as u16));
+                self.out.set_foot(line, space);
             }
             Tag::BlockQuote(kind) => {
                 self.out.finish_line();
@@ -714,12 +930,22 @@ impl<'a> Markdown<'a> {
                 });
                 self.begin_line();
                 let style = Style {
-                    foreground: Some(color),
-                    flags: BOLD,
+                    foreground: Color::Rgb(color),
+                    flags: Style::BOLD,
                     ..Default::default()
                 };
                 self.out.push(title, style);
                 self.out.end_line();
+            }
+            Tag::CodeBlock(CodeBlockKind::Fenced(language))
+                if self.theme.figures.is_some() && language.trim().eq_ignore_ascii_case("svg") =>
+            {
+                self.out.finish_line();
+                self.svg = self
+                    .theme
+                    .figures
+                    .as_ref()
+                    .map(|colors| (String::new(), colors));
             }
             Tag::CodeBlock(kind) => {
                 self.out.finish_line();
@@ -729,8 +955,8 @@ impl<'a> Markdown<'a> {
                     if !PLAIN_LANGUAGES.contains(&language.as_ref()) {
                         self.begin_line();
                         let style = Style {
-                            flags: FAINT,
-                            background: self.theme.code_background,
+                            flags: Style::FAINT,
+                            background: of(self.theme.code_background),
                             ..self.marker_style()
                         };
                         let fill = self.code_fill();
@@ -793,15 +1019,29 @@ impl<'a> Markdown<'a> {
                 self.out.finish_line();
                 self.metadata = true;
             }
-            Tag::Emphasis => self.flags |= ITALIC,
-            Tag::Strong => self.flags |= BOLD,
-            Tag::Strikethrough => self.flags |= STRIKE,
+            Tag::Emphasis => self.flags |= Style::ITALIC,
+            Tag::Strong => self.flags |= Style::BOLD,
+            Tag::Strikethrough => self.flags |= Style::STRIKETHROUGH,
             Tag::Link { dest_url, .. } => self.links.push(Link {
                 destination: dest_url.to_string(),
                 text: String::new(),
                 image: false,
             }),
             Tag::Image { dest_url, .. } => {
+                // A heading or a table's cell has no room for one.
+                if self.table.is_none()
+                    && self.heading.is_none()
+                    && let Some(colors) = &self.theme.figures
+                    && let Some(bytes) = (self.files)(&dest_url)
+                {
+                    self.picture = Some(Picture {
+                        address: dest_url.to_string(),
+                        bytes,
+                        description: String::new(),
+                        colors,
+                    });
+                    return;
+                }
                 let style = self.marker_style();
                 self.inline("[image: ", style);
                 self.links.push(Link {
@@ -833,15 +1073,29 @@ impl<'a> Markdown<'a> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::HtmlBlock => self.end_block(),
+            TagEnd::Paragraph => {
+                // One that ends in a picture has ended its line.
+                let told = !self.out.current.is_empty();
+                self.end_block();
+                self.told = told;
+            }
+            TagEnd::HtmlBlock => self.end_block(),
             TagEnd::Heading(_) => {
                 self.heading = None;
+                // Its own room is under it, and no blank row. A quote's bar
+                // would have a break in that, and runs through a blank row.
+                let roomy =
+                    self.theme.heading_space > 0 && !self.out.current.is_empty() && !self.quoted();
                 self.end_block();
+                self.headed = roomy;
+                self.out.set_size(CELL as u16);
+                self.out.set_foot(None, 0);
             }
             TagEnd::BlockQuote(_) => {
                 self.out.finish_line();
                 self.blocks.pop();
                 self.gap = true;
+                self.told = false;
             }
             TagEnd::CodeBlock => {
                 self.code_block = false;
@@ -856,6 +1110,7 @@ impl<'a> Markdown<'a> {
                     .blocks
                     .iter()
                     .any(|block| matches!(block, Block::List { .. }));
+                self.told = true;
             }
             TagEnd::Item => {
                 // An item with no text still shows its marker.
@@ -887,9 +1142,9 @@ impl<'a> Markdown<'a> {
                 self.metadata = false;
                 self.end_block();
             }
-            TagEnd::Emphasis => self.flags &= !ITALIC,
-            TagEnd::Strong => self.flags &= !BOLD,
-            TagEnd::Strikethrough => self.flags &= !STRIKE,
+            TagEnd::Emphasis => self.flags &= !Style::ITALIC,
+            TagEnd::Strong => self.flags &= !Style::BOLD,
+            TagEnd::Strikethrough => self.flags &= !Style::STRIKETHROUGH,
             TagEnd::Link | TagEnd::Image => self.end_link(),
             TagEnd::TableHead => {
                 if let Some(table) = &mut self.table {
@@ -913,7 +1168,7 @@ impl<'a> Markdown<'a> {
             return;
         };
         let style = Style {
-            flags: FAINT,
+            flags: Style::FAINT,
             ..self.marker_style()
         };
         if link.image {
@@ -974,7 +1229,12 @@ impl<'a> Markdown<'a> {
                 self.out.push(&" ".repeat(before), plain);
                 for (text, style) in cell {
                     let style = Style {
-                        flags: style.flags | if index < table.head_rows { BOLD } else { 0 },
+                        flags: style.flags
+                            | if index < table.head_rows {
+                                Style::BOLD
+                            } else {
+                                0
+                            },
                         ..*style
                     };
                     self.out.push(text, style);
@@ -1001,7 +1261,7 @@ mod tests {
 
     fn written(markdown: &str) -> DocumentWriter {
         let mut writer = DocumentWriter::default();
-        writer.markdown(markdown, &Theme::default());
+        writer.markdown(markdown, &Theme::default(), &|_| None);
         writer.finish_line();
         writer
     }
@@ -1057,8 +1317,8 @@ mod tests {
         let rows = written("## Head\n\n**bold** `x` [link](u)").rows;
         let (heading, style) = &rows[0][0];
         assert_eq!(heading, "Head");
-        assert_eq!(style.foreground, Some(theme.headings[1]));
-        assert_eq!(style.flags, BOLD);
+        assert_eq!(style.foreground, Color::Rgb(theme.headings[1]));
+        assert_eq!(style.flags, Style::BOLD);
         let body: Vec<_> = rows[2]
             .iter()
             .map(|(text, style)| (text.as_str(), style.flags, style.foreground))
@@ -1066,20 +1326,22 @@ mod tests {
         assert_eq!(
             body,
             [
-                ("bold", BOLD, None),
-                (" ", 0, None),
-                ("x", 0, Some(theme.code)),
-                (" ", 0, None),
-                ("link", 0, Some(theme.link)),
-                (" (u)", FAINT, Some(theme.marker)),
+                ("bold", Style::BOLD, Color::Default),
+                (" ", 0, Color::Default),
+                ("x", 0, Color::Rgb(theme.code)),
+                (" ", 0, Color::Default),
+                ("link", 0, Color::Rgb(theme.link)),
+                (" (u)", Style::FAINT, Color::Rgb(theme.marker)),
             ]
         );
     }
 
     /// The distinct colors on the code line `fn main() {}` fenced as `fence`.
-    fn code_colors(fence: &str, theme: Theme) -> Vec<Option<Color32>> {
+    fn code_colors(fence: &str, theme: Theme) -> Vec<Color> {
         let mut writer = DocumentWriter::default();
-        writer.markdown(&format!("```{fence}\nfn main() {{}}\n```"), &theme);
+        writer.markdown(&format!("```{fence}\nfn main() {{}}\n```"), &theme, &|_| {
+            None
+        });
         // A fence without a language has no label line above the code.
         let code = writer
             .rows
@@ -1093,7 +1355,7 @@ mod tests {
     #[test]
     fn known_languages_are_highlighted_in_the_theme() {
         let theme = Theme::default();
-        let plain = Some(theme.code);
+        let plain = Color::Rgb(theme.code);
         assert!(code_colors("rust", theme.clone()).len() > 2);
         assert!(code_colors("rs,ignore", theme.clone()).len() > 2);
         assert_eq!(code_colors("not-a-language", theme.clone()), [plain]);
@@ -1114,67 +1376,13 @@ mod tests {
     fn highlighted_code_keeps_the_block_background_and_text() {
         let theme = Theme::default();
         let mut writer = DocumentWriter::default();
-        writer.markdown("```rust\nlet x = 1;\n```", &theme);
+        writer.markdown("```rust\nlet x = 1;\n```", &theme, &|_| None);
         let line = &writer.rows[1];
         let text: String = line.iter().map(|(text, _)| text.as_str()).collect();
         assert_eq!(text, "  let x = 1;");
         assert!(
             line.iter()
-                .all(|(_, s)| s.background == theme.code_background)
-        );
-    }
-
-    /// The rows `markdown` takes in a pane `columns` cells wide: where each
-    /// row's text starts, and the text.
-    fn laid_out(markdown: &str, columns: usize) -> Vec<(u32, String)> {
-        use nfm_egui::copy_document::CopyDocument;
-        let mut writer = DocumentWriter::default();
-        writer.markdown(markdown, &Theme::default());
-        let layout = writer
-            .finish()
-            .layout(columns, &nfm_egui::Cancellation::never())
-            .unwrap();
-        (0..layout.total_rows() as u64)
-            .map(|y| {
-                let row = layout.text_row(y).unwrap().unwrap().text;
-                (row.columns[0], row.text.trim_end().to_string())
-            })
-            .collect()
-    }
-    fn row(start: u32, text: &str) -> (u32, String) {
-        (start, text.to_string())
-    }
-
-    #[test]
-    fn long_lines_break_between_words_and_hang_under_their_block() {
-        assert_eq!(
-            laid_out("- one two three four\n  - five six seven eight", 12),
-            [
-                row(0, "• one two"),
-                row(2, "three four"),
-                // A row keeps a cell for the space its last word ends with.
-                row(0, "  ◦ five"),
-                row(4, "six"),
-                row(4, "seven"),
-                row(4, "eight"),
-                row(0, ""),
-            ]
-        );
-        assert_eq!(
-            laid_out("> quoted words go on\n\n1. numbered item text", 15),
-            [
-                row(0, "│ quoted words"),
-                row(2, "go on"),
-                row(0, ""),
-                row(0, "1. numbered"),
-                row(3, "item text"),
-                row(0, ""),
-            ]
-        );
-        // Code and tables keep their columns: they break where the row ends.
-        assert_eq!(
-            laid_out("```\nlet value = compute();\n```", 14),
-            [row(0, "  let value ="), row(2, "compute();"), row(0, "")]
+                .all(|(_, s)| s.background == of(theme.code_background))
         );
     }
 
@@ -1201,7 +1409,8 @@ mod tests {
     #[test]
     fn table_cells_keep_their_styles_and_columns_their_alignment() {
         let theme = Theme::default();
-        let writer = written("| name | n | mid |\n|:--|--:|:-:|\n| `a` | 1 | x |\n| bb | 22 | yyy |");
+        let writer =
+            written("| name | n | mid |\n|:--|--:|:-:|\n| `a` | 1 | x |\n| bb | 22 | yyy |");
         assert_eq!(
             writer.texts(),
             [
@@ -1213,9 +1422,12 @@ mod tests {
             ]
         );
         let head = &writer.rows[0][0];
-        assert_eq!((head.0.as_str(), head.1.flags), ("name", BOLD));
+        assert_eq!((head.0.as_str(), head.1.flags), ("name", Style::BOLD));
         let code = &writer.rows[2][0];
-        assert_eq!((code.0.as_str(), code.1.foreground), ("a", Some(theme.code)));
+        assert_eq!(
+            (code.0.as_str(), code.1.foreground),
+            ("a", Color::Rgb(theme.code))
+        );
     }
 
     #[test]
@@ -1233,7 +1445,7 @@ mod tests {
             ..Theme::default()
         };
         let mut writer = DocumentWriter::default();
-        writer.markdown("[site](https://x.test)", &quiet);
+        writer.markdown("[site](https://x.test)", &quiet, &|_| None);
         assert_eq!(writer.texts(), ["site", ""]);
     }
 
@@ -1246,10 +1458,10 @@ mod tests {
         let theme = Theme::default();
         let alert = written("> [!WARNING]\n> Careful.");
         assert_eq!(alert.texts(), ["│ Warning", "│ Careful.", ""]);
-        assert_eq!(alert.rows[0][0].1.foreground, Some(theme.alerts[3]));
-        assert_eq!(alert.rows[0][1].1.flags, BOLD);
+        assert_eq!(alert.rows[0][0].1.foreground, Color::Rgb(theme.alerts[3]));
+        assert_eq!(alert.rows[0][1].1.flags, Style::BOLD);
         // An alert's text is the text color, not a quote's.
-        assert_eq!(alert.rows[1][1].1.foreground, None);
+        assert_eq!(alert.rows[1][1].1.foreground, Color::Default);
         assert_eq!(
             lines("Term\n: What it means.\n\nAfter"),
             ["Term", "  What it means.", "", "After", ""]
@@ -1264,34 +1476,11 @@ mod tests {
     #[test]
     fn html_comments_are_left_out_and_breaks_break() {
         assert_eq!(
-            lines("<!-- hidden\nover lines -->\n\none<br>two <!-- no --> three\n\n<div>\nkept\n</div>"),
+            lines(
+                "<!-- hidden\nover lines -->\n\none<br>two <!-- no --> three\n\n<div>\nkept\n</div>"
+            ),
             ["one", "two  three", "", "<div>", "kept", "</div>", ""]
         );
-    }
-
-    #[test]
-    fn code_and_rules_run_to_the_edge_and_plain_fences_have_no_label() {
-        use nfm_egui::copy_document::CopyDocument;
-        use nfm_egui::egui::Color32;
-        assert_eq!(lines("```text\nplain\n```"), ["  plain", ""]);
-        let theme = Theme::default();
-        let mut writer = DocumentWriter::default();
-        writer.markdown("```\ncode\n```\n\n---\n\nend", &theme);
-        assert_eq!(writer.texts(), ["  code", "", "", "", "end", ""]);
-        let layout = writer
-            .finish()
-            .layout(10, &nfm_egui::Cancellation::never())
-            .unwrap();
-        let appearance = nfm_egui::Appearance::default();
-        let nfm_egui::Preview::Grid { cells, .. } = layout.viewport(0, 3, &appearance).unwrap()
-        else {
-            panic!("layouts page as grids");
-        };
-        // The code's background, and the rule, reach the last cell.
-        assert_eq!(cells[9].background, theme.code_background.unwrap());
-        assert_ne!(cells[19].background, theme.code_background.unwrap());
-        assert!(cells[20].strikethrough && cells[29].strikethrough);
-        assert_ne!(cells[29].foreground, Color32::TRANSPARENT);
     }
 
     #[test]
@@ -1301,27 +1490,230 @@ mod tests {
             ..Theme::default()
         };
         let mut writer = DocumentWriter::default();
-        writer.markdown("a `b` c\n\n```\nd\n```\n", &theme);
+        writer.markdown("a `b` c\n\n```\nd\n```\n", &theme, &|_| None);
         let inline = &writer.rows[0][1];
-        assert_eq!((inline.0.as_str(), inline.1.foreground), ("b", Some(theme.code)));
-        assert_eq!(inline.1.background, None);
+        assert_eq!(
+            (inline.0.as_str(), inline.1.foreground),
+            ("b", Color::Rgb(theme.code))
+        );
+        assert_eq!(inline.1.background, Color::Default);
         // Fenced code keeps the background the theme gives code.
-        let fenced = writer.rows.iter().flatten().find(|(text, _)| text.contains('d'));
-        assert_eq!(fenced.unwrap().1.background, theme.code_background);
+        let fenced = writer
+            .rows
+            .iter()
+            .flatten()
+            .find(|(text, _)| text.contains('d'));
+        assert_eq!(fenced.unwrap().1.background, of(theme.code_background));
     }
 
     #[test]
     fn deeper_headings_differ_by_weight() {
         let flags = |markdown: &str| written(markdown).rows[0][0].1.flags;
-        assert_eq!(flags("#### Four"), BOLD);
-        assert_eq!(flags("##### Five"), BOLD | ITALIC);
-        assert_eq!(flags("###### Six"), BOLD | FAINT);
+        assert_eq!(flags("### Three"), Style::BOLD);
+        assert_eq!(flags("#### Four"), Style::BOLD | Style::ITALIC);
+        assert_eq!(flags("##### Five"), Style::ITALIC);
+        assert_eq!(flags("###### Six"), Style::BOLD | Style::FAINT);
+    }
+
+    /// Of a page that shows figures, as nterm's do.
+    fn viewer() -> Theme {
+        Theme {
+            heading_sizes: vec![150, 120],
+            heading_line: Some([1, 2, 3]),
+            heading_space: 50,
+            figures: Some(nfm_figure::Colors::default()),
+            ..Theme::default()
+        }
+    }
+    const SMALL: &str = r#"<svg viewBox="0 0 100 50"/>"#;
+    fn files(name: &str) -> Option<Vec<u8>> {
+        match name {
+            "a.svg" => Some(SMALL.as_bytes().to_vec()),
+            "broken.png" => Some(b"nothing".to_vec()),
+            _ => None,
+        }
+    }
+    /// Each line's text, with where its figure starts.
+    fn shown(markdown: &str) -> Vec<String> {
+        let mut writer = DocumentWriter::default();
+        writer.markdown(markdown, &viewer(), &files);
+        writer.finish_line();
+        let texts = writer.texts();
+        let (document, figures) = writer.finish();
+        let drawings = document.paragraphs.iter().map(|line| line.figure);
+        assert_eq!(drawings.clone().flatten().count(), figures.len());
+        let mut number = 0;
+        let of = |(text, drawing): (String, Option<Drawing>)| match drawing {
+            Some(drawing) => {
+                assert_eq!((drawing.number, drawing.size), (number, [100.0, 50.0]));
+                number += 1;
+                text + "[]"
+            }
+            None => text,
+        };
+        texts.into_iter().zip(drawings).map(of).collect()
     }
 
     #[test]
-    fn line_ranges_cover_their_line() {
-        let range = line_range(3, 10);
-        assert_eq!((range.start.line, range.start.byte), (3, 0));
-        assert_eq!((range.end.line, range.end.byte), (3, 9));
+    fn a_fence_of_svg_is_a_figure_right_under_text() {
+        let svg = format!("```svg\n{SMALL}\n```");
+        assert_eq!(
+            shown(&format!("Before\n\n{svg}\n\nAfter")),
+            ["Before", "[]", "", "After", ""]
+        );
+        for (above, lines) in [
+            ("- one\n- two", vec!["• one", "• two", "[]", ""]),
+            ("- one\n\n- two", vec!["• one", "", "• two", "[]", ""]),
+            ("## Head", vec!["Head", "[]", ""]),
+            // A blank line is under what is no text, or is a figure itself.
+            ("> quoted", vec!["│ quoted", "", "[]", ""]),
+            ("```\ncode\n```", vec!["  code", "", "[]", ""]),
+            ("|a|\n|-|", vec!["a", "─", "", "[]", ""]),
+            ("![said](a.svg)", vec!["[]", "", "[]", ""]),
+            ("<p>html</p>", vec!["<p>html</p>", "", "[]", ""]),
+        ] {
+            assert_eq!(shown(&format!("{above}\n\n{svg}")), lines, "{above}");
+        }
+        // One that is none is its code, after why.
+        let code = shown("```svg\n<svg>\n```\n");
+        assert!(code[0].starts_with("svg: "), "{code:?}");
+        assert_eq!(code[1], "  <svg>");
+        // Who shows no figures shows what is written.
+        assert_eq!(lines("```svg\n<svg/>\n```\n"), ["svg", "  <svg/>", ""]);
+    }
+
+    #[test]
+    fn a_picture_with_a_file_is_a_figure_where_it_stands() {
+        assert_eq!(
+            shown("- One\n\n  ![said](a.svg)\n  and more"),
+            ["• One", "", "  []", "  and more", ""]
+        );
+        // With no file, or in a heading or a table, it is its description.
+        assert_eq!(shown("![said](b.svg)")[0], "[image: said]");
+        assert_eq!(shown("|a|\n|-|\n|![said](a.svg)|")[2], "[image: said]");
+        assert_eq!(shown("# ![said](a.svg)")[0], "[image: said]");
+        // A file that is no picture says so.
+        let broken = &shown("![said](broken.png)")[0];
+        assert!(broken.starts_with("[image: said: "), "{broken}");
+        let mut writer = DocumentWriter::default();
+        writer.markdown("![said](a.svg)", &Theme::default(), &files);
+        assert_eq!(writer.texts()[0], "[image: said]");
+    }
+
+    #[test]
+    fn a_heading_has_its_size_a_line_and_room_under_it() {
+        let forms = |markdown: &str| -> Vec<(String, u16, bool, u16)> {
+            let mut writer = DocumentWriter::default();
+            writer.markdown(markdown, &viewer(), &files);
+            writer.finish_line();
+            let texts = writer.texts();
+            let forms = writer.finish().0.paragraphs.into_iter().zip(texts);
+            forms
+                .map(|(line, text)| (text, line.size, line.rule.is_some(), line.space))
+                .collect()
+        };
+        let line = |text: &str, size, rule, space| (text.to_owned(), size, rule, space);
+        let plain = |text: &str| line(text, 100, false, 0);
+        assert_eq!(
+            forms("# One\n\n## Two\n\n### Three\n\ntext\n\nnext"),
+            [
+                line("One", 150, true, 50),
+                plain(""),
+                line("Two", 120, true, 50),
+                plain(""),
+                line("Three", 100, false, 50),
+                plain("text"),
+                plain(""),
+                plain("next"),
+                plain(""),
+            ]
+        );
+        // A quote's bar runs on through a blank line.
+        let quoted = forms("> ## Two\n>\n> below");
+        assert_eq!(
+            quoted,
+            [
+                line("│ Two", 120, true, 0),
+                plain("│ "),
+                plain("│ below"),
+                plain("")
+            ]
+        );
+        // Whatever block follows it, there is no blank line.
+        for block in [
+            "- a",
+            "> a",
+            "```\na\n```",
+            "|a|\n|-|",
+            "<b>a</b>",
+            "[^1]: a",
+            "a\n: b",
+        ] {
+            assert_ne!(
+                forms(&format!("## Two\n\n{block}"))[1],
+                plain(""),
+                "{block}"
+            );
+        }
+        // One with no text is no line, and what is around it stays apart.
+        assert_eq!(
+            forms("above\n\n##\n\nbelow"),
+            ["above", "", "below", ""].map(plain)
+        );
+    }
+
+    #[test]
+    fn text_is_as_many_cells_as_it_takes() {
+        let mut writer = DocumentWriter::default();
+        writer.push("a中\u{301}e\u{301}👩‍👩‍👧b\u{1b}\tc", Style::default());
+        let (document, _) = writer.finish();
+        let texts: Vec<_> = document.paragraphs[0]
+            .spans
+            .iter()
+            .map(|span| span.text.clone())
+            .collect();
+        let cluster = |text: &str, cells| Text::Cluster {
+            text: text.into(),
+            cells,
+        };
+        assert_eq!(
+            texts,
+            [
+                Text::Narrow("a".into()),
+                cluster("中\u{301}", 2),
+                cluster("e\u{301}", 1),
+                cluster("👩‍👩‍👧", 2),
+                Text::Narrow("b c".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn code_hangs_in_its_background_and_text_ends_between_words() {
+        let theme = Theme::default();
+        let mut writer = DocumentWriter::default();
+        writer.markdown("- some text\n\n```\ncode\n```\n\n---\n", &theme, &files);
+        let (document, _) = writer.finish();
+        let [text, _, code, _, rule] = &document.paragraphs[..5] else {
+            panic!()
+        };
+        let style = |place: u16| document.styles[usize::from(place) - 1];
+        assert_eq!(
+            (text.words, &text.hang[0].text, text.fill),
+            (true, &Text::Narrow("  ".into()), 0)
+        );
+        assert_eq!(
+            (code.words, &code.hang[0].text),
+            (false, &Text::Narrow("  ".into()))
+        );
+        assert_eq!(style(code.fill).background, of(theme.code_background));
+        assert_eq!(
+            style(rule.fill),
+            Style {
+                foreground: Color::Rgb(theme.marker),
+                flags: Style::STRIKETHROUGH,
+                ..Style::default()
+            }
+        );
     }
 }

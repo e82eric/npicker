@@ -1,0 +1,11 @@
+[package]
+name = "nfm-figure"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "SVG and pictures as plain data, and their pixels"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
