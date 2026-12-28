@@ -395,8 +395,8 @@ const PLAIN_LANGUAGES: [&str; 4] = ["text", "txt", "plain", "plaintext"];
 
 struct Link {
     destination: String,
-    /// The text shown for it so far.
-    text: String,
+    /// Where in `Markdown::linked` its text starts.
+    from: usize,
     image: bool,
 }
 /// A picture there is a file for, whose description is being read.
@@ -416,7 +416,9 @@ struct Markdown<'a> {
     svg: Option<(String, &'a nfm_figure::Colors)>,
     flags: u8,
     heading: Option<HeadingLevel>,
+    /// Those that are open, one in the other, and the text shown for the outermost so far.
     links: Vec<Link>,
+    linked: String,
     code_block: bool,
     /// The fenced code block's highlighter, if its language is known.
     highlighter: Option<HighlightLines<'static>>,
@@ -465,6 +467,7 @@ impl<'a> Markdown<'a> {
             flags: 0,
             heading: None,
             links: Vec::new(),
+            linked: String::new(),
             code_block: false,
             highlighter: None,
             blocks: Vec::new(),
@@ -634,11 +637,15 @@ impl<'a> Markdown<'a> {
         self.out.push(text, style);
     }
 
+    fn link_text(&mut self, text: &str) {
+        if !self.links.is_empty() {
+            self.linked.push_str(text);
+        }
+    }
+
     /// Text a reader sees, which a link around it is shown for.
     fn shown(&mut self, text: &str, style: Style) {
-        for link in &mut self.links {
-            link.text.push_str(text);
-        }
+        self.link_text(text);
         self.inline(text, style);
     }
 
@@ -760,9 +767,7 @@ impl<'a> Markdown<'a> {
         let path = address.split(['?', '#']).next().unwrap_or_default();
         match Figure::file(&bytes, path, colors) {
             Ok(figure) => {
-                for link in &mut self.links {
-                    link.text.push_str(&description);
-                }
+                self.link_text(&description);
                 self.figure(figure);
             }
             Err(error) => {
@@ -1073,7 +1078,7 @@ impl<'a> Markdown<'a> {
             Tag::Strikethrough => self.flags |= Style::STRIKETHROUGH,
             Tag::Link { dest_url, .. } => self.links.push(Link {
                 destination: dest_url.to_string(),
-                text: String::new(),
+                from: self.linked.len(),
                 image: false,
             }),
             Tag::Image { dest_url, .. } => {
@@ -1095,7 +1100,7 @@ impl<'a> Markdown<'a> {
                 self.inline("[image: ", style);
                 self.links.push(Link {
                     destination: dest_url.to_string(),
-                    text: String::new(),
+                    from: self.linked.len(),
                     image: true,
                 });
             }
@@ -1216,12 +1221,19 @@ impl<'a> Markdown<'a> {
         let Some(link) = self.links.pop() else {
             return;
         };
+        let text = &self.linked[link.from..];
+        let destination = link.destination.as_str();
+        let empty = text.is_empty();
+        let said = destination == text || destination.strip_prefix("mailto:") == Some(text);
+        if self.links.is_empty() {
+            self.linked.clear();
+        }
         let style = Style {
             flags: Style::FAINT,
             ..self.marker_style()
         };
         if link.image {
-            if link.text.is_empty() {
+            if empty {
                 let address = self.style();
                 self.inline(&link.destination, address);
             }
@@ -1229,9 +1241,6 @@ impl<'a> Markdown<'a> {
             self.inline("]", style);
             return;
         }
-        let destination = link.destination.as_str();
-        let said = destination == link.text
-            || destination.strip_prefix("mailto:") == Some(link.text.as_str());
         // A link to a place in the document goes nowhere a reader can follow.
         if self.theme.link_destinations
             && !destination.is_empty()
@@ -1767,6 +1776,32 @@ mod tests {
                 ..Style::default()
             }
         );
+    }
+
+    /// Each is only once in memory, however many it is in.
+    #[test]
+    fn the_text_of_a_picture_in_a_picture_is_that_of_both() {
+        assert_eq!(
+            lines("[a ![b ![](c)](d) e](f) ![](g)")[0],
+            "a [image: b [image: c]] e (f) [image: g]"
+        );
+        assert_eq!(lines("[![x](a)y](xy)")[0], "[image: x]y");
+        let deep = 20_000;
+        let text = format!(
+            "{}{}{}",
+            "![".repeat(deep),
+            "x".repeat(1 << 20),
+            "](x)".repeat(deep)
+        );
+        let mut writer = DocumentWriter::default();
+        let theme = Theme::default();
+        let mut markdown = Markdown::new(&mut writer, &theme, &|_| None);
+        let mut most = 0;
+        for event in events(&text) {
+            markdown.event(event);
+            most = most.max(markdown.linked.capacity());
+        }
+        assert!((1 << 20..4 << 20).contains(&most), "{most}");
     }
 
     #[test]
