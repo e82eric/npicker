@@ -112,12 +112,19 @@ impl Default for Format {
     }
 }
 
-/// Writes a document a line at a time.
+/// About the most bytes of a document with its figures. A short text can be far more when
+/// it is laid out: the cells of a table are as wide as its widest.
+const MOST: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
+const TOO_LARGE: &str = "[the rest is not shown: the page is too large]";
+
+/// Writes a document a line at a time, as far as there is room for it.
 #[derive(Default)]
 pub struct DocumentWriter {
     document: Document,
     styles: Styles,
     figures: Vec<Figure>,
+    /// About the bytes of both.
+    taken: usize,
     current: Vec<(String, Style)>,
     /// Whether the last line ended was empty, so blank lines don't repeat.
     blank: bool,
@@ -187,6 +194,9 @@ impl DocumentWriter {
 
     fn end_line_with(&mut self, figure: Option<Drawing>) {
         let line = std::mem::take(&mut self.current);
+        if self.is_full() {
+            return;
+        }
         #[cfg(test)]
         self.rows.push(line.clone());
         self.blank = line.is_empty() && figure.is_none();
@@ -208,7 +218,34 @@ impl DocumentWriter {
             space,
             figure,
         };
+        let text = |span: &Span| match &span.text {
+            Text::Narrow(text) | Text::Wide(text) | Text::Cluster { text, .. } => text.len(),
+            Text::Blank(_) | Text::Filler => 0,
+        };
+        let spans = paragraph.spans.iter().chain(&paragraph.hang);
+        let bytes = spans.map(|span| size_of::<Span>() + text(span));
+        let bytes = size_of::<Paragraph>() + bytes.sum::<usize>();
         self.document.paragraphs.push(paragraph);
+        self.takes(bytes);
+    }
+
+    /// Counts so many bytes more. When they are too many the document ends there, and
+    /// says so.
+    fn takes(&mut self, bytes: usize) {
+        self.taken += bytes;
+        if self.is_full() {
+            let spans = self.spans(&[(TOO_LARGE.into(), Style::default())]);
+            self.document.paragraphs.push(Paragraph {
+                spans,
+                words: true,
+                ..Paragraph::default()
+            });
+        }
+    }
+
+    /// Whether nothing more is written.
+    fn is_full(&self) -> bool {
+        self.taken > MOST
     }
 
     fn spans(&mut self, text: &[(String, Style)]) -> Vec<Span> {
@@ -240,6 +277,10 @@ impl DocumentWriter {
 
     /// Ends the current line as `figure`, after what the line starts with.
     fn figure(&mut self, figure: Figure) {
+        self.takes(figure.bytes());
+        if self.is_full() {
+            return;
+        }
         let drawing = Drawing {
             number: self.figures.len() as u64,
             size: figure.size,
@@ -297,6 +338,20 @@ impl DocumentWriter {
         self.document.styles = self.styles.list;
         (self.document, self.figures)
     }
+}
+
+/// What `markdown` is made of, as it is read here.
+pub fn events(markdown: &str) -> Parser<'_> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
+        | Options::ENABLE_DEFINITION_LIST
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    Parser::new_ext(markdown, options)
 }
 
 /// bat's syntaxes, loaded the first time code is highlighted.
@@ -425,17 +480,11 @@ impl<'a> Markdown<'a> {
     }
 
     fn render(mut self, markdown: &str) {
-        let options = Options::ENABLE_TABLES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_GFM
-            | Options::ENABLE_MATH
-            | Options::ENABLE_DEFINITION_LIST
-            | Options::ENABLE_HEADING_ATTRIBUTES
-            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-        for event in Parser::new_ext(markdown, options) {
+        for event in events(markdown) {
             self.event(event);
+            if self.out.is_full() {
+                break;
+            }
         }
         self.out.finish_line();
         self.out.set_hang(Vec::new());
@@ -1212,6 +1261,9 @@ impl<'a> Markdown<'a> {
         let bar = self.marker_style();
         let plain = self.style();
         for (index, row) in table.rows.iter().enumerate() {
+            if self.out.is_full() {
+                return;
+            }
             self.begin_line();
             // A row keeps its columns, so it breaks where the pane ends.
             self.out.set_word_wrap(false);
@@ -1714,6 +1766,47 @@ mod tests {
                 flags: Style::STRIKETHROUGH,
                 ..Style::default()
             }
+        );
+    }
+
+    #[test]
+    fn a_page_that_grows_too_large_ends_and_says_so() {
+        let texts = |markdown: &str, files: Files<'_>| {
+            let theme = Theme {
+                figures: Some(nfm_figure::Colors::default()),
+                ..Theme::default()
+            };
+            let mut writer = DocumentWriter::default();
+            writer.markdown(markdown, &theme, files);
+            assert!(writer.taken < MOST * 2);
+            writer.line_of("a note", Style::default());
+            let (document, figures) = writer.finish();
+            let last = document.paragraphs.last().unwrap().spans[0].text.clone();
+            (last, document.paragraphs.len(), figures.len())
+        };
+        let told = Text::Narrow(TOO_LARGE.into());
+        // One wide cell in a table with many rows.
+        let table = format!(
+            "|a|b|\n|-|-|\n|{}|c|\n{}",
+            "x".repeat(1 << 14),
+            "|a|b|\n".repeat(1000)
+        );
+        let (last, lines, _) = texts(&table, &|_| None);
+        assert!(last == told && lines < 100, "{lines} lines");
+        // Quotes in quotes, whose bars are on each line.
+        let (last, ..) = texts(
+            &format!("{} {}", ">".repeat(500), "a\\\n".repeat(500)),
+            &|_| None,
+        );
+        assert_eq!(last, told);
+        // One picture many times.
+        let mut picture = vec![0; 300 << 10];
+        picture[..10].copy_from_slice(b"GIF89a\x09\0\x09\0");
+        let (last, _, figures) = texts(&"![](a.gif)\n\n".repeat(1000), &|_| Some(picture.clone()));
+        assert_eq!((last, figures), (told, 3));
+        assert_eq!(
+            texts("![](a.gif)", &|_| Some(picture.clone())).0,
+            Text::Narrow("a note".into())
         );
     }
 }

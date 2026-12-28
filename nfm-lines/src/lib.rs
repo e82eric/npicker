@@ -34,6 +34,9 @@ pub struct Line {
     pub spans: Vec<Span>,
     /// Whether the next row goes on with this one's text.
     pub wraps: bool,
+    /// How many cells at its start are no part of the text, which the row before it goes
+    /// on in: the bar of a quote, or the indent of a list.
+    pub hang: u16,
     pub prompt: Prompt,
     /// Whether a cell of it is a prompt's.
     pub prompt_cells: bool,
@@ -365,6 +368,7 @@ mod tests {
                 wraps: true,
                 prompt: Prompt::Primary,
                 prompt_cells: true,
+                hang: 1,
                 input_column: Some(2),
                 selected: Some([1, 3]),
                 form: Some(Form { height: 1200, figure: Some(Figure { number: 7, column: 2, size: [3050, 1170], frame: None }), ..Form::default() }),

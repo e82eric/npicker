@@ -8,7 +8,8 @@
 //! `diagram.css`, an arrowhead as `url(#arrow)`, and text in the page's
 //! color. One that uses none of these is drawn as it is written.
 //!
-//! What is drawn can be anyone's. It loads nothing: no file, no address.
+//! What is drawn can be anyone's. It loads nothing: no file, no address, and no picture in
+//! an SVG. An SVG that would take far more memory or time than its size says is refused.
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -76,10 +77,17 @@ const CLASSES: [&str; 7] = ["box", "group", "name", "note", "edge", "on-edge", "
 const ARROW: &str = r##"<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>"##;
 const SVG: &str = "http://www.w3.org/2000/svg";
 /// The most bytes of an SVG, and of any other picture.
-const MOST_SVG: usize = 8 * 1024 * 1024;
+const MOST_SVG: usize = 2 * 1024 * 1024;
 const MOST_BYTES: usize = 32 * 1024 * 1024;
-/// How deep an element can be in others.
+/// How deep an element can be in others, with those that it names in its place.
 const DEEPEST: usize = 128;
+/// How large an SVG can be as `Written` counts it.
+const MOST_WRITTEN: u64 = 32 << 20;
+/// The most pixels of layers that are in each other, and of all that is painted.
+const MOST_LAYERS: u64 = 128 << 20;
+const MOST_PAINTED: u64 = 4 << 30;
+/// The most bytes of a variable's value.
+const LONGEST_VALUE: usize = 256;
 
 /// Something to draw, as it can be sent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,6 +131,12 @@ impl Figure {
             let root = document.root_element();
             if root.tag_name().name() != "svg" {
                 return Err(format!("it is <{}>, not <svg>", root.tag_name().name()));
+            }
+            if document
+                .descendants()
+                .any(|node| node.tag_name().name() == "image")
+            {
+                return Err("it has a picture in it, which only the page itself can have".into());
             }
             let has_arrow = document
                 .descendants()
@@ -198,6 +212,27 @@ impl Figure {
         })
     }
 
+    /// One in the place of this, which cannot be drawn, that says why.
+    pub fn refused(&self, why: &str) -> Self {
+        let [width, height] = self.size;
+        let why = why.replace('&', "&amp;").replace('<', "&lt;");
+        let text = format!(
+            "<svg xmlns=\"{SVG}\" viewBox=\"0 0 {width} {height}\"><text y=\"14\" font-size=\"13\" fill=\"#888\">not drawn: {why}</text></svg>"
+        );
+        Self {
+            size: self.size,
+            drawn: Drawn::Svg { text, sheet: None },
+        }
+    }
+
+    /// How many bytes it is sent as.
+    pub fn bytes(&self) -> usize {
+        match &self.drawn {
+            Drawn::Svg { text, sheet } => text.len() + sheet.as_ref().map_or(0, String::len),
+            Drawn::File(bytes) => bytes.len(),
+        }
+    }
+
     /// Its pixels at this size, four bytes each. The colors are not multiplied by the
     /// alpha.
     pub fn draw(&self, [width, height]: [u32; 2]) -> Result<Vec<u8>, String> {
@@ -222,7 +257,8 @@ impl Figure {
             default_size: usvg::Size::from_wh(self.size[0], self.size[1])
                 .ok_or("it has no size")?,
             image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+                // A picture can say that it is of any size.
+                resolve_data: Box::new(|_, _, _| None),
                 // A file, which is the machine's it is drawn on, or an address.
                 resolve_string: Box::new(|_, _| None),
             },
@@ -230,8 +266,18 @@ impl Figure {
         };
         let tree =
             usvg::Tree::from_xmltree(&parse(text)?, &options).map_err(|error| error.to_string())?;
+        if !tree.filters().is_empty() || !tree.patterns().is_empty() {
+            return Err("it has a filter or a pattern in it".into());
+        }
         let mut pixels = tiny_skia::Pixmap::new(width, height).ok_or("it is too large to draw")?;
         let size = tree.size();
+        let canvas = u64::from(width) * u64::from(height);
+        Painting {
+            scale: width as f32 / size.width() * (height as f32 / size.height()),
+            canvas,
+            painted: 0,
+        }
+        .add(tree.root(), canvas, 0, false)?;
         let scale = tiny_skia::Transform::from_scale(
             width as f32 / size.width(),
             height as f32 / size.height(),
@@ -296,8 +342,8 @@ fn insert_after_root(text: &mut String, element: &str) {
     }
 }
 
-/// No DTD: an entity can stand for far more than was sent. Nor one so deep that drawing it
-/// has no stack for that.
+/// No DTD: an entity can stand for far more than was sent. Nor one that is far more than
+/// was sent in another way.
 fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
@@ -305,22 +351,231 @@ fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
     };
     let document = roxmltree::Document::parse_with_options(text, options)
         .map_err(|error| error.to_string())?;
-    let (mut node, mut deep) = (document.root(), 0);
-    loop {
-        if let Some(child) = node.first_child() {
-            (node, deep) = (child, deep + 1);
-            if deep > DEEPEST {
-                return Err("its elements are too deep in each other".into());
+    let mut parts = Parts::default();
+    for node in document.descendants() {
+        if let Some(id) = node.attribute("id") {
+            parts.named.entry(id).or_default().push(node);
+        }
+    }
+    parts.written(document.root_element(), 0)?;
+    Ok(document)
+}
+
+/// An element with what is in it, and with all that is named in it written out in its
+/// place, as it is when it is drawn.
+#[derive(Clone, Copy, Default)]
+struct Written {
+    /// About its bytes. An element is some more than what it says, and each letter is an
+    /// outline.
+    size: u64,
+    elements: u64,
+    /// The most points its lines can have, each of which can have a marker.
+    points: u64,
+    deep: usize,
+}
+
+impl Written {
+    fn add(&mut self, other: Self, times: u64) {
+        let add = |sum: &mut u64, more: u64| *sum = sum.saturating_add(more.saturating_mul(times));
+        add(&mut self.size, other.size);
+        add(&mut self.elements, other.elements);
+        add(&mut self.points, other.points);
+        self.deep = self.deep.max(other.deep + 1);
+    }
+}
+
+#[derive(Default)]
+struct Parts<'a, 'input> {
+    named: HashMap<&'a str, Vec<roxmltree::Node<'a, 'input>>>,
+    /// Those that were counted. None for one that is being counted.
+    known: HashMap<roxmltree::NodeId, Option<Written>>,
+}
+
+impl<'a, 'input> Parts<'a, 'input> {
+    /// What `node`, so `deep` in others, is, unless that is too much.
+    fn written(
+        &mut self,
+        node: roxmltree::Node<'a, 'input>,
+        deep: usize,
+    ) -> Result<Written, String> {
+        let too_deep = || Err("its elements are too deep in each other".to_owned());
+        if deep > DEEPEST {
+            return too_deep();
+        }
+        match self.known.insert(node.id(), None) {
+            None => {}
+            Some(None) => return Err("a part of it is in itself".into()),
+            Some(Some(known)) if deep + known.deep > DEEPEST => return too_deep(),
+            Some(known) => {
+                self.known.insert(node.id(), known);
+                return Ok(known.unwrap_or_default());
             }
-            continue;
         }
-        while node.next_sibling().is_none() {
-            let Some(parent) = node.parent() else {
-                return Ok(document);
-            };
-            (node, deep) = (parent, deep - 1);
+        let said = |node: &roxmltree::Node| -> usize {
+            node.attributes().map(|said| said.value().len()).sum()
+        };
+        let lines = ["d", "points"].map(|name| node.attribute(name).map_or(0, str::len));
+        let mut all = Written {
+            size: 64 + said(&node) as u64,
+            elements: 1,
+            points: 1 + (lines[0] + lines[1]) as u64 / 2,
+            deep: 0,
+        };
+        for child in node.children() {
+            if child.is_element() {
+                all.add(self.written(child, deep + 1)?, 1);
+            } else if let Some(text) = child.text().filter(|_| child.is_text()) {
+                let sheet = node.tag_name().name() == "style";
+                let each = if sheet { 1 } else { 512 };
+                all.size += text.len() as u64 * each;
+            }
         }
-        node = node.next_sibling().expect("the one just found");
+        // What stands in its place is there once, and what it is drawn with once for each
+        // element in it, or a marker for each point.
+        for said in node.attributes() {
+            let value = said.value();
+            if said.name() == "href" {
+                let name = value.trim().strip_prefix('#');
+                for part in self.of(name.filter(|_| node.tag_name().name() != "a")) {
+                    all.add(self.written(part, deep + 1)?, 1);
+                }
+            }
+            for part in named_in(value)
+                .flat_map(|name| self.of(Some(name)))
+                .collect::<Vec<_>>()
+            {
+                let marks = part.tag_name().name() == "marker";
+                let times = if marks { all.points } else { all.elements };
+                all.add(self.written(part, deep + 1)?, times);
+            }
+        }
+        // A style sheet can give what it has to every element, but only so much to one: a
+        // fill, a line and a clip, or three markers.
+        if deep == 0 {
+            let sheets = node
+                .document()
+                .descendants()
+                .filter(|at| at.tag_name().name() == "style");
+            for sheet in sheets.filter_map(|sheet| sheet.text()) {
+                // Each of its rules is tried with every element, but not its fonts.
+                let rules = sheet.split([';', '{', '}']);
+                let rules = rules.filter(|rule| !rule.trim_start().starts_with("src"));
+                let tried = rules.map(str::len).sum::<usize>() as u64 / 8;
+                all.size = all.size.saturating_add(all.elements.saturating_mul(tried));
+                let mut most = [Written::default(); 2];
+                for part in named_in(sheet)
+                    .flat_map(|name| self.of(Some(name)))
+                    .collect::<Vec<_>>()
+                {
+                    let marks = usize::from(part.tag_name().name() == "marker");
+                    let part = self.written(part, deep + 1)?;
+                    if part.size > most[marks].size {
+                        most[marks] = part;
+                    }
+                }
+                let times = [all.elements, all.points];
+                all.add(most[0], times[0].saturating_mul(3));
+                all.add(most[1], times[1].saturating_mul(3));
+            }
+        }
+        if all.size > MOST_WRITTEN {
+            return Err("it is too much to draw".into());
+        }
+        if deep + all.deep > DEEPEST {
+            return too_deep();
+        }
+        self.known.insert(node.id(), Some(all));
+        Ok(all)
+    }
+
+    fn of(&self, name: Option<&str>) -> Vec<roxmltree::Node<'a, 'input>> {
+        name.and_then(|name| self.named.get(name))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// The names of what `said` has as `url(#name)`.
+fn named_in(said: &str) -> impl Iterator<Item = &str> {
+    let quotes = |c: char| c.is_whitespace() || c == '"' || c == '\'';
+    said.split("url(").skip(1).filter_map(move |after| {
+        let name = after.trim_start_matches(quotes).strip_prefix('#')?;
+        name.split(|c| c == ')' || quotes(c)).next()
+    })
+}
+
+/// What drawing takes, in pixels.
+struct Painting {
+    /// How many pixels one of the SVG's units is, by its area.
+    scale: f32,
+    canvas: u64,
+    painted: u64,
+}
+
+impl Painting {
+    /// Counts `group`, which is on a layer of `layer` pixels, with those under it `under`
+    /// more. What is `apart`, in a clip or a mask, does not say where it is drawn.
+    fn add(
+        &mut self,
+        group: &usvg::Group,
+        layer: u64,
+        under: u64,
+        apart: bool,
+    ) -> Result<(), String> {
+        let area = |rect: usvg::Rect, scale: f32| {
+            ((rect.width() + 4.0) * (rect.height() + 4.0) * scale) as u64
+        };
+        let (mut layer, mut under) = (layer, under);
+        if group.should_isolate() {
+            // No layer is more than five times as wide and as high as the picture.
+            let most = self.canvas * 25;
+            let own = area(group.abs_layer_bounding_box().to_rect(), self.scale);
+            layer = if apart { most } else { own.min(most) };
+            under += layer;
+            // It is emptied, drawn on, and drawn itself.
+            self.takes(layer * 4, under)?;
+        }
+        for child in group.children() {
+            match child {
+                usvg::Node::Group(group) => self.add(group, layer, under, apart)?,
+                usvg::Node::Text(text) => self.add(text.flattened(), layer, under, apart)?,
+                usvg::Node::Path(path) => {
+                    let own = area(path.abs_stroke_bounding_box(), self.scale);
+                    let own = if apart { layer } else { own.min(layer) };
+                    // Each of its edges is on so many rows of pixels.
+                    let points = path.data().points().windows(2);
+                    let down: f32 = points.map(|two| (two[0].y - two[1].y).abs()).sum();
+                    let side = self.scale.sqrt() * path.abs_transform().get_scale().1;
+                    self.takes(own.saturating_add((down * side) as u64 * 32), under)?;
+                }
+                usvg::Node::Image(_) => self.takes(layer, under)?,
+            }
+        }
+        // Each of these is a layer of its own, over the one that it is for.
+        let (mut clip, mut deep) = (group.clip_path(), under);
+        while let Some(this) = clip {
+            deep += layer;
+            self.takes(layer, deep)?;
+            self.add(this.root(), layer, deep, true)?;
+            clip = this.clip_path();
+        }
+        let (mut mask, mut deep) = (group.mask(), under);
+        while let Some(this) = mask {
+            deep += layer;
+            self.takes(layer, deep)?;
+            self.add(this.root(), layer, deep, true)?;
+            mask = this.mask();
+        }
+        Ok(())
+    }
+
+    fn takes(&mut self, painted: u64, layers: u64) -> Result<(), String> {
+        // The least that anything takes, however small it is.
+        self.painted = self.painted.saturating_add(painted.max(1000));
+        if self.painted > MOST_PAINTED || layers > MOST_LAYERS {
+            return Err("it is too much to draw at this size".into());
+        }
+        Ok(())
     }
 }
 
@@ -379,10 +634,14 @@ fn declared(text: &str) -> HashMap<String, String> {
             .strip_prefix(':')
             .filter(|_| starts && end > 0)
         {
-            let to = value
-                .find([';', '}', '"', '\'', '<'])
-                .unwrap_or(value.len());
-            found.insert(name.to_owned(), value[..to].trim().to_owned());
+            let ends = |c| matches!(c, ';' | '}' | '"' | '\'' | '<');
+            // One that is longer is no color, and is as if it was not there.
+            let mut near = value
+                .char_indices()
+                .take_while(|(at, _)| *at <= LONGEST_VALUE);
+            if let Some((to, _)) = near.find(|(_, c)| ends(*c)) {
+                found.insert(name.to_owned(), value[..to].trim().to_owned());
+            }
         }
         rest = after;
     }
@@ -586,15 +845,11 @@ mod tests {
         // One that declares nothing is only a line more.
         let plain = "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"a\"\n \"b.dtd\">\n<!-- x --><svg viewBox='0 0 1 1'/>";
         assert_eq!(error(plain), None);
-        // A link to a file of this machine is not followed.
-        let file = std::env::temp_dir().join(format!("nfm-figure-{}.svg", std::process::id()));
-        std::fs::write(&file, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'><rect width='1' height='1' fill='red'/></svg>").unwrap();
-        let drawn = middle(&format!(
-            "<svg viewBox='0 0 10 10'><image href='{}' width='10' height='10'/></svg>",
-            file.display()
-        ));
-        std::fs::remove_file(&file).unwrap();
-        assert_eq!(drawn, [0; 4]);
+        // Nor a picture, wherever it is: one can say that it is of any size.
+        for picture in ["C:/a.png", "data:image/png;base64,iVBORw0KGgo="] {
+            let picture = format!("<svg viewBox='0 0 1 1'><image href='{picture}'/></svg>");
+            assert!(error(&picture).unwrap().contains("a picture in it"));
+        }
     }
 
     #[test]
@@ -623,6 +878,74 @@ mod tests {
             ))
         };
         assert!(nested(DEEPEST - 2).unwrap().draw([9, 9]).is_ok());
-        assert!(nested(DEEPEST).is_err() && nested(100_000).is_err());
+        assert!(nested(DEEPEST + 1).is_err() && nested(100_000).is_err());
+        // Those that are in each other by their names are as deep.
+        let chain = |deep| {
+            let part = |at| format!("<g id='p{at}'><use href='#p{}'/></g>", at + 1);
+            let parts: String = (0..deep).map(part).collect();
+            svg(&format!(
+                "<svg viewBox='0 0 9 9'>{parts}<g id='p{deep}'/></svg>"
+            ))
+        };
+        assert!(chain(DEEPEST / 2 - 2).unwrap().draw([9, 9]).is_ok());
+        assert!(chain(DEEPEST).is_err() && chain(10_000).is_err());
+    }
+
+    #[test]
+    fn one_that_is_far_more_than_it_says_is_refused() {
+        let error_at = |side: u32, inside: &str| {
+            let source = format!("<svg viewBox='0 0 100 100'>{inside}</svg>");
+            svg(&source).and_then(|svg| svg.draw([side; 2])).err()
+        };
+        let error = |inside: &str| error_at(100, inside);
+        let shape = "<rect width='100' height='100'/>";
+        // Each is ten of the one after it.
+        let part = |at: u32| {
+            let next = format!("<use href='#p{}'/>", at + 1);
+            format!("<g id='p{at}'>{}</g>", next.repeat(10))
+        };
+        let parts: String = (0..9).map(part).collect();
+        assert!(error(&format!("{parts}<g id='p9'>{shape}</g>")).is_some());
+        assert!(error("<g id='a'><use href='#a'/></g>").is_some());
+        // One marker at each of many points, whoever gives it to the line.
+        let marker = format!("<marker id='m'>{}</marker>", shape.repeat(100));
+        let line = |by: &str, points| {
+            let points = "L1 1".repeat(points);
+            format!("{marker}<g {by}><path d='M0 0{points}'/></g>")
+        };
+        assert_eq!(error(&line("marker-mid='url(#m)'", 20)), None);
+        assert!(error(&line("marker-mid='url(#m)'", 20_000)).is_some());
+        let sheet = "<style>path { marker: url( \"#m\" ) }</style>";
+        assert!(error(&format!("{sheet}{}", line("", 20_000))).is_some());
+        // Layers in each other, and next to each other.
+        let layers = |deep: usize| {
+            let (open, close) = ("<g opacity='.9'>".repeat(deep), "</g>".repeat(deep));
+            format!("{open}{shape}{close}")
+        };
+        assert_eq!(error(&layers(20)), None);
+        assert!(
+            error_at(2000, &layers(120))
+                .unwrap()
+                .contains("too much to draw")
+        );
+        assert_eq!(error(&layers(1).repeat(50)), None);
+        assert!(error_at(2000, &layers(1).repeat(5000)).is_some());
+        let clip = format!("<clipPath id='c'>{shape}</clipPath>");
+        let clipped = format!("{clip}<g clip-path='url(#c)'>{shape}</g>");
+        assert_eq!(error(&clipped), None);
+        // Why is said in its place.
+        let refused = svg(&format!("<svg viewBox='0 0 300 20'>{shape}</svg>")).unwrap();
+        let pixels = refused.refused("a < b & c").draw([300, 20]).unwrap();
+        assert!(pixels.iter().any(|part| *part != 0));
+        // One that is there and is not used does no harm.
+        let filter = "<filter id='f'><feTurbulence numOctaves='4000000000'/></filter>";
+        assert!(error(&format!("{filter}<g filter='url(#f)'>{shape}</g>")).is_some());
+        assert_eq!(error(&format!("{filter}{shape}")), None);
+    }
+
+    #[test]
+    fn a_variable_has_a_short_value() {
+        assert_eq!(declared("--a: red; --b: blue }")["a"], "red");
+        assert!(declared(&"--a: ".repeat(100_000)).is_empty());
     }
 }
