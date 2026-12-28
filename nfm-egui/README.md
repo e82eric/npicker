@@ -646,9 +646,7 @@ The generic sharing layer adds no native-enumeration or specialized-picker depen
 `styled_document::DocumentBuilder` stores source text in NFM's shared chunked
 byte storage, coalesces styles into runs, and records hard versus soft line
 boundaries. Source column maps are compact runs, preserving the host's original
-cell coordinates. `DocumentItemStore<T>` publishes search candidates as ranges
-into those same bytes, with generic copyable payloads; it does not duplicate
-candidate text. Hosts publish its snapshots through `SnapshotStore` as usual.
+cell coordinates.
 
 Install `DocumentPreviewProvider<T>` with a resolver returning the shared
 `StyledDocument` and optional `DocumentRange` in logical-line byte coordinates.

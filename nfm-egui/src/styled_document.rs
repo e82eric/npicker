@@ -329,10 +329,6 @@ impl StyledDocument {
     ) -> Result<Arc<Self>, String> {
         crate::ansi::parse(bytes, max_bytes, max_lines)
     }
-    pub fn source_byte_offset(&self, row: usize, column: u32) -> Option<usize> {
-        let position = self.source_position(row, column)?;
-        Some(self.lines[position.line].start + position.byte)
-    }
     fn text(&self, range: Range<usize>) -> String {
         let mut bytes = vec![0; range.len()];
         self.text.copy_range_to(range.start, &mut bytes);
@@ -513,89 +509,6 @@ impl StyledDocument {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Item<T: Copy> {
-    offset: usize,
-    len: usize,
-    payload: T,
-}
-/// Search candidates reference the same text chunks as the preview document.
-pub struct DocumentItemStore<T: Copy> {
-    document: Arc<StyledDocument>,
-    items: ChunkedStorage<Item<T>>,
-    version: u64,
-}
-pub struct DocumentItems<T: Copy> {
-    document: Arc<StyledDocument>,
-    items: ChunkedSnapshot<Item<T>>,
-    len: usize,
-    version: u64,
-}
-impl<T: Copy + Default> DocumentItemStore<T> {
-    pub fn new(document: Arc<StyledDocument>) -> Self {
-        Self {
-            document,
-            items: ChunkedStorage::new(64 * 1024),
-            version: 0,
-        }
-    }
-    pub fn add(&mut self, offset: usize, len: usize, payload: T) -> Result<(), String> {
-        let total = self.document.lines.last().map_or(0, |line| line.end);
-        if offset > total || len > total - offset {
-            return Err("Invalid document item range".into());
-        }
-        self.items.push(Item {
-            offset,
-            len,
-            payload,
-        });
-        Ok(())
-    }
-    pub fn snapshot(&mut self) -> Arc<DocumentItems<T>> {
-        self.version += 1;
-        Arc::new(DocumentItems {
-            document: self.document.clone(),
-            items: self.items.snapshot(),
-            len: self.items.len(),
-            version: self.version,
-        })
-    }
-}
-impl<T: Copy> DocumentItems<T> {
-    pub fn payload(&self, index: usize) -> &T {
-        &self.items[index].payload
-    }
-}
-impl<T: Copy> crate::ItemsSource for DocumentItems<T> {
-    type Item = T;
-    fn version(&self) -> u64 {
-        self.version
-    }
-    fn len(&self) -> usize {
-        self.len
-    }
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-    fn get_string<'a>(
-        &'a self,
-        index: usize,
-        stack: &'a mut [u8],
-        heap: &'a mut Vec<u8>,
-    ) -> &'a [u8] {
-        let item = &self.items[index];
-        self.document
-            .text
-            .get_range(item.offset, item.len, stack, heap)
-    }
-    fn get_string_lossy(&self, index: usize, heap: &mut Vec<u8>) -> String {
-        let mut stack = [0; 4096];
-        String::from_utf8_lossy(self.get_string(index, &mut stack, heap)).into_owned()
-    }
-    fn item(&self, index: usize) -> Option<T> {
-        (index < self.len).then(|| *self.payload(index))
-    }
-}
 struct LayoutRow {
     start: usize,
     end: usize,
@@ -1399,29 +1312,12 @@ mod tests {
         assert!(document.layout(4, &cancel).is_err());
     }
     #[test]
-    fn search_items_share_text_chunks_and_keep_source_column_gaps() {
-        use crate::ItemsSource;
+    fn source_rows_have_their_own_numbers_and_keep_column_gaps() {
         let mut builder = DocumentBuilder::default().with_source_origin(40);
         builder.push_row("abc", &[0, 1, 5], false, &[]).unwrap();
-        for _ in 0..140000 {
-            push(&mut builder, "abcdefgh", false, Style::default());
-        }
         let document = builder.finish();
         assert_eq!(document.source_row(40).unwrap().columns, vec![0, 1, 5]);
         assert_eq!(document.source_position(40, 5).unwrap().byte, 2);
-        let mut items = DocumentItemStore::new(document.clone());
-        items.add(0, 3, 42u32).unwrap();
-        let first = items.snapshot();
-        let offset = document.source_byte_offset(131112, 0).unwrap();
-        items.add(offset, 8, 43).unwrap();
-        let second = items.snapshot();
-        assert!(Arc::ptr_eq(&document, &first.document));
-        assert!(Arc::ptr_eq(&first.document, &second.document));
-        assert_eq!(first.len(), 1);
-        assert_eq!(second.len(), 2);
-        let mut bytes = Vec::new();
-        assert_eq!(second.get_string_lossy(1, &mut bytes), "abcdefgh");
-        assert_eq!(second.item(1), Some(43));
     }
     #[test]
     fn default_background_padding_does_not_wrap_into_blank_rows() {
