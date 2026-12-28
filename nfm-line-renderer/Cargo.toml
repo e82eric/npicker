@@ -1,0 +1,19 @@
+[package]
+name = "nfm-line-renderer"
+version = "0.1.0"
+edition = "2024"
+description = "Draws the rows of nfm-lines with wgpu, in a font that its host has"
+
+[features]
+# For a host's tests: frames that can be read back, and a count of what is on the GPU.
+inspect = []
+
+[dependencies]
+nfm-lines = { path = "../nfm-lines" }
+# What is looked up for every cell that is drawn.
+ahash = { version = "0.8", default-features = false, features = ["std", "no-rng"] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+pollster = "0.4"
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "vulkan"] }

@@ -7,6 +7,8 @@ members = [
     "nfm-picker-sources",
     "nfm-search-core",
     "nfm-copy-mode",
+    "nfm-lines",
+    "nfm-line-renderer",
     "nfm-egui",
     "nfm-egui-demo",
     "nfm-cli",
