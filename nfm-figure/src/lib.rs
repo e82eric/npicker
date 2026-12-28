@@ -72,6 +72,9 @@ fn hex([red, green, blue]: Rgb) -> String {
 
 /// The look a diagram can leave to its page.
 const SHEET: &str = include_str!("diagram.css");
+/// What nothing in an SVG overrides: a filter can take any time and memory, so what has one
+/// is drawn without it. Often it is only a shadow.
+const UNFILTERED: &str = "* { filter: none !important; }";
 /// The classes `SHEET` has a look for.
 const CLASSES: [&str; 7] = ["box", "group", "name", "note", "edge", "on-edge", "life"];
 const ARROW: &str = r##"<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>"##;
@@ -253,7 +256,7 @@ impl Figure {
         let options = usvg::Options {
             fontdb: fontdb.clone(),
             font_family: family.clone(),
-            style_sheet: sheet.clone(),
+            style_sheet: Some(UNFILTERED.to_owned() + sheet.as_deref().unwrap_or_default()),
             default_size: usvg::Size::from_wh(self.size[0], self.size[1])
                 .ok_or("it has no size")?,
             image_href_resolver: usvg::ImageHrefResolver {
@@ -266,8 +269,8 @@ impl Figure {
         };
         let tree =
             usvg::Tree::from_xmltree(&parse(text)?, &options).map_err(|error| error.to_string())?;
-        if !tree.filters().is_empty() || !tree.patterns().is_empty() {
-            return Err("it has a filter or a pattern in it".into());
+        if !tree.patterns().is_empty() {
+            return Err("it has a pattern in it".into());
         }
         let mut pixels = tiny_skia::Pixmap::new(width, height).ok_or("it is too large to draw")?;
         let size = tree.size();
@@ -937,10 +940,27 @@ mod tests {
         let refused = svg(&format!("<svg viewBox='0 0 300 20'>{shape}</svg>")).unwrap();
         let pixels = refused.refused("a < b & c").draw([300, 20]).unwrap();
         assert!(pixels.iter().any(|part| *part != 0));
-        // One that is there and is not used does no harm.
         let filter = "<filter id='f'><feTurbulence numOctaves='4000000000'/></filter>";
-        assert!(error(&format!("{filter}<g filter='url(#f)'>{shape}</g>")).is_some());
-        assert_eq!(error(&format!("{filter}{shape}")), None);
+        let pattern = "<pattern id='p' width='1' height='1'><path d='M0 0L1 1z'/></pattern>";
+        assert!(
+            error(&format!(
+                "{pattern}<rect width='9' height='9' fill='url(#p)'/>"
+            ))
+            .is_some()
+        );
+        // What has a filter is there without it, wherever that is said.
+        let red = "width='100' height='100' fill='red'";
+        for filtered in [
+            format!("<rect filter='url(#f)' {red}/>"),
+            format!("<g style='filter: url(#f) !important'><rect {red}/></g>"),
+            format!("<style>#r {{ filter: blur(9px) !important }}</style><rect id='r' {red}/>"),
+            format!(
+                "<rect class='box' style='fill: red; stroke: none; filter: url(#gone)' {red}/>"
+            ),
+        ] {
+            let source = format!("<svg viewBox='0 0 100 100'>{filter}{filtered}</svg>");
+            assert_eq!(middle(&source), [255, 0, 0, 255], "{filtered}");
+        }
     }
 
     #[test]
