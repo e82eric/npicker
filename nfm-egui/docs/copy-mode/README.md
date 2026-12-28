@@ -232,8 +232,8 @@ let view = View {
     cursor: CellPosition { x: 0, y: 0 },
     columns: 7,
     total_rows: 1,
-    viewport_top: 0,
     viewport_rows: 1,
+    ..View::default()
 };
 mode.start(1, view);
 mode.set_scroll_padding(2);

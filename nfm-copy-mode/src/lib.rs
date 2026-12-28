@@ -6,3 +6,4 @@ pub mod copy_mode;
 pub mod document_search;
 pub mod keys;
 pub mod search_service;
+mod view;

@@ -70,7 +70,9 @@ struct Text {
     @location(5) behind: vec4<u32>,
 ) -> Text {
     let inside = vec2<f32>(size) * corner(vertex);
-    let top_left = globals.cell * vec2<f32>(cell) + vec2(f32(offset.x), globals.cell.y - f32(offset.y));
+    // A cell of a line whose text has another size can have a part of a pixel.
+    let foot = floor(globals.cell * vec2(f32(cell.x), f32(cell.y) + 1.0) + 0.5);
+    let top_left = foot + vec2(f32(offset.x), -f32(offset.y));
     var out: Text;
     out.position = place(top_left + inside);
     out.at = vec2<f32>(at) + inside;

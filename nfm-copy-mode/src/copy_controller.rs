@@ -74,9 +74,9 @@ pub enum CopyEffect {
 #[derive(Default)]
 pub struct CopyUpdate {
     pub changed: bool,
-    /// An explicit physical row offset. Hosts should publish this together with
+    /// Where the view starts now. Hosts should publish this together with
     /// decorations so movement cannot briefly expose an undecorated viewport.
-    pub viewport_top: Option<u64>,
+    pub viewport_top: Option<Top>,
     /// Cursor-driven reveal. Reflowing hosts translate the full document cell
     /// instead of using viewport_top, which assumes the document's row layout.
     pub reveal: Option<CellPosition>,
@@ -87,14 +87,14 @@ pub struct CopyUpdate {
 pub struct CopyController<'a, D: CopyNavigationDocument + ?Sized> {
     mode: &'a mut CopyMode,
     document: &'a D,
-    view: View,
+    view: View<'a>,
     error: RefCell<Option<String>>,
 }
 
 impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
     /// `view` describes the currently displayed physical viewport, while row
     /// wrap metadata in `document` supplies logical-line semantics.
-    pub fn new(mode: &'a mut CopyMode, document: &'a D, view: View) -> Self {
+    pub fn new(mode: &'a mut CopyMode, document: &'a D, view: View<'a>) -> Self {
         Self {
             mode,
             document,
@@ -358,11 +358,7 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
     fn reveal(&self, update: &mut CopyUpdate) {
         update.changed = true;
         update.reveal = Some(self.mode.cursor);
-        update.viewport_top = Some(revealed_viewport_top(
-            self.mode.cursor,
-            self.view,
-            self.mode.scroll_padding(),
-        ));
+        update.viewport_top = Some(self.view.revealed(self.mode.cursor.y, self.mode.scroll_padding()));
     }
     fn jump(&self, jump: &Jump, repeat: bool, count: u32) -> Option<CellPosition> {
         let mut working = self.mode.clone();
@@ -452,23 +448,6 @@ impl<'a, D: CopyNavigationDocument + ?Sized> CopyController<'a, D> {
             .effects
             .push(CopyEffect::CopyText { text, selection });
     }
-}
-
-/// Shared cursor reveal policy, including padding and document-edge clamping.
-pub fn revealed_viewport_top(cursor: CellPosition, view: View, padding: u32) -> u64 {
-    let height = u64::from(view.viewport_rows)
-        .max(1)
-        .min(view.total_rows.max(1));
-    let padding = u64::from(padding).min((height - 1) / 2);
-    let mut top = view
-        .viewport_top
-        .min(view.total_rows.saturating_sub(height));
-    if cursor.y < top.saturating_add(padding) {
-        top = cursor.y.saturating_sub(padding);
-    } else if cursor.y >= top.saturating_add(height - padding) {
-        top = cursor.y.saturating_sub(height - 1 - padding);
-    }
-    top.min(view.total_rows.saturating_sub(height))
 }
 
 fn record<T>(result: Result<T, String>, error: &RefCell<Option<String>>) -> Option<T> {
@@ -567,13 +546,13 @@ mod tests {
             fail_copy: false,
         }
     }
-    fn start(rows: u64, cursor: CellPosition) -> (CopyMode, View) {
+    fn start(rows: u64, cursor: CellPosition) -> (CopyMode, View<'static>) {
         let view = View {
             cursor,
             total_rows: rows,
             columns: 8,
             viewport_rows: 3,
-            viewport_top: 0,
+            ..View::default()
         };
         let mut mode = CopyMode::default();
         mode.start(1, view);
@@ -599,7 +578,7 @@ mod tests {
         controller.begin_input_batch();
         let update = controller.input(&key(Key::Letter('J'))).unwrap();
         assert!(update.changed);
-        assert_eq!(update.viewport_top, Some(1));
+        assert_eq!(update.viewport_top, Some(1.into()));
         assert_eq!(update.reveal, Some(CellPosition { x: 1, y: 2 }));
         assert_eq!(mode.cursor, CellPosition { x: 1, y: 2 });
     }
@@ -925,7 +904,7 @@ mod tests {
                 count: 1,
             })
             .unwrap();
-        assert_eq!(update.viewport_top, Some(0));
+        assert_eq!(update.viewport_top, Some(0.into()));
         let update = controller.execute(CopyAction::OpenLineSplit).unwrap();
         assert!(matches!(
             update.effects[0],

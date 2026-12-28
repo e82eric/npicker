@@ -64,7 +64,7 @@ pub struct QuickSelect {
     pub from_copy: bool,
     pub hints: Vec<Hint>,
     pub prefix: String,
-    pub view: SnapshotView,
+    pub view: SnapshotView<'static>,
     /// Set through `set_purpose`, which relabels the hints to match.
     purpose: Purpose,
     alphabet: Alphabet,
@@ -184,7 +184,7 @@ impl QuickSelect {
     /// cannot be read.
     pub fn at(
         &self,
-        view: SnapshotView,
+        view: SnapshotView<'static>,
         read: impl FnMut(u64) -> Option<TextRow>,
         visible: impl FnMut(SnapshotCell) -> bool,
     ) -> Option<Self> {
@@ -204,7 +204,7 @@ impl QuickSelect {
     pub fn new(
         generation: u64,
         from_copy: bool,
-        view: SnapshotView,
+        view: SnapshotView<'static>,
         read: impl FnMut(u64) -> Option<TextRow>,
     ) -> Option<Self> {
         Self::new_visible(generation, from_copy, view, read, |_| true)
@@ -215,7 +215,7 @@ impl QuickSelect {
     pub fn new_visible(
         generation: u64,
         from_copy: bool,
-        view: SnapshotView,
+        view: SnapshotView<'static>,
         read: impl FnMut(u64) -> Option<TextRow>,
         visible: impl FnMut(SnapshotCell) -> bool,
     ) -> Option<Self> {
@@ -237,7 +237,7 @@ impl QuickSelect {
     pub fn new_matching(
         generation: u64,
         from_copy: bool,
-        view: SnapshotView,
+        view: SnapshotView<'static>,
         patterns: &[Regex],
         alphabet: &Alphabet,
         read: impl FnMut(u64) -> Option<TextRow>,
@@ -255,7 +255,7 @@ impl QuickSelect {
     pub fn of_matches(
         generation: u64,
         from_copy: bool,
-        view: SnapshotView,
+        view: SnapshotView<'static>,
         mut ranges: Vec<SnapshotCellRange>,
         alphabet: &Alphabet,
     ) -> Self {
@@ -410,21 +410,21 @@ mod tests {
     #[test]
     fn paging_clamps_to_scrollback_and_rebuilds_labels_without_prefix() {
         let view = SnapshotView {
-            viewport_top: 4,
+            viewport_top: 4.into(),
             viewport_rows: 3,
             total_rows: 8,
             columns: 20,
             ..Default::default()
         };
-        assert_eq!(view.paged(true).viewport_top, 5);
+        assert_eq!(view.paged(true).viewport_top, 5.into());
         let up = view.paged(false);
-        assert_eq!(up.viewport_top, 1);
-        assert_eq!(up.paged(false).viewport_top, 0);
+        assert_eq!(up.viewport_top, 1.into());
+        assert_eq!(up.paged(false).viewport_top, 0.into());
         let short = SnapshotView {
             total_rows: 2,
             ..view
         };
-        assert_eq!(short.paged(true).viewport_top, 0);
+        assert_eq!(short.paged(true).viewport_top, 0.into());
         let read = |row| {
             Some(TextRow {
                 text: format!("row{row}"),
@@ -484,7 +484,7 @@ mod tests {
         };
         // A page down shows rows 2 and 3; the origin's row has no hint.
         let paged = quick.paged(true, read, |_| true).unwrap();
-        assert_eq!(paged.view.viewport_top, 2);
+        assert_eq!(paged.view.viewport_top, 2.into());
         same(&paged, &[2]);
         // Taller, at the top: rows 0 to 2 are hinted.
         let taller = quick
@@ -647,7 +647,7 @@ mod tests {
             row("tail", false),
         ];
         let view = SnapshotView {
-            viewport_top: 1,
+            viewport_top: 1.into(),
             viewport_rows: 2,
             total_rows: 4,
             columns: 10,
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(state.hints[1].range.end, SnapshotCell { x: 1, y: 2 });
         assert_eq!(state.type_text("A"), Some(SnapshotCell { x: 3, y: 2 }));
         let view = SnapshotView {
-            viewport_top: 2,
+            viewport_top: 2.into(),
             viewport_rows: 1,
             ..view
         };

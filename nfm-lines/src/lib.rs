@@ -3,6 +3,7 @@
 //! change without the rows. How many cells a character takes is said by
 //! whoever made the rows, and is never worked out from the text again.
 
+pub mod document;
 pub mod pictures;
 
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,15 @@ pub struct Page {
     pub rows: u16,
     /// From the top. Rows past the last are blank.
     pub lines: Vec<Line>,
+    /// How many cells of the first line are above the page, if that is higher than one.
+    pub above: u32,
     /// What `Span::style` and `Span::link` are indices into.
     pub styles: Vec<Style>,
     pub links: Vec<String>,
     /// None for the colors of whoever draws the page. They are not sent.
     #[serde(skip)]
     pub colors: Option<Colors>,
+    /// That of a terminal: a page whose lines are not all a cell high has none.
     pub cursor: Cursor,
 }
 
@@ -38,6 +42,44 @@ pub struct Line {
     /// The cells that are selected, by the first and the last. Rows of a
     /// history say nothing of it.
     pub selected: Option<[u16; 2]>,
+    /// None for one that is a cell high, as all of a terminal are.
+    pub form: Option<Form>,
+}
+
+/// How many parts the size of a cell has where that of something is said in cells.
+pub const CELL: u32 = 100;
+
+/// A line that has a height of its own: a heading, or one with a figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Form {
+    /// In hundredths of a cell, and no less than one.
+    pub height: u32,
+    /// How large its text is, in hundredths of the page's. So much larger is each cell of
+    /// it, and so many fewer there are. They are at the line's top.
+    pub size: u16,
+    /// A thin line across the page, along the bottom of the text.
+    pub rule: Option<[u8; 3]>,
+    pub figure: Option<Figure>,
+}
+
+impl Default for Form {
+    /// What a line has without one.
+    fn default() -> Self {
+        Self { height: CELL, size: CELL as u16, rule: None, figure: None }
+    }
+}
+
+/// A picture that is a line, at the line's top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Figure {
+    /// Which it is, by who made the page.
+    pub number: u64,
+    /// The column it starts in.
+    pub column: u16,
+    /// Its width and its height, in hundredths of a cell's.
+    pub size: [u32; 2],
+    /// A line around it: something is on it.
+    pub frame: Option<[u8; 3]>,
 }
 
 /// Text of one style. Its style and link are indices into the page's tables,
@@ -211,9 +253,25 @@ impl Page {
         let empty = Line::default();
         let ours = self.lines.get(y).unwrap_or(&empty);
         let theirs = other.lines.get(y).unwrap_or(&empty);
-        ours.selected == theirs.selected
+        (ours.selected, ours.form) == (theirs.selected, theirs.form)
             && ours.spans.len() == theirs.spans.len()
             && ours.spans.iter().zip(&theirs.spans).all(|(a, b)| a.text == b.text && self.style(a) == other.style(b))
+    }
+
+    /// Whether all its lines are a cell high, and the first at its top.
+    pub fn is_even(&self) -> bool {
+        self.above == 0 && self.lines.iter().all(|line| line.form.is_none())
+    }
+
+    /// Where each of its lines is, in hundredths of a cell from its top down: the first can
+    /// be above it. A blank row is one too.
+    pub fn tops(&self) -> impl Iterator<Item = i64> {
+        let mut next = -i64::from(self.above) * i64::from(CELL);
+        (0..usize::from(self.rows)).map(move |y| {
+            let height = self.lines.get(y).and_then(|line| line.form).map_or(CELL, |form| form.height);
+            next += i64::from(height);
+            next - i64::from(height)
+        })
     }
 
     pub fn style(&self, span: &Span) -> Option<&Style> {
@@ -238,6 +296,10 @@ impl Text {
     }
 }
 
+/// As large as the text of a line, and as high as one, can be.
+const MOST_SIZE: u16 = 400;
+const MOST_HEIGHT: u32 = 10_000 * CELL;
+
 impl Page {
     /// Whether its indices are into its tables and its rows fit it: to be asked of one that
     /// comes from elsewhere.
@@ -249,6 +311,12 @@ impl Page {
         if self.cursor.at.is_some_and(|[x, y]| x >= self.columns || y >= self.rows) {
             return Err("a cursor outside the page");
         }
+        if self.cursor.at.is_some() && !self.is_even() {
+            return Err("a cursor on lines of other heights");
+        }
+        if self.above > 0 && self.lines.first().and_then(|line| line.form).is_none_or(|form| form.height / CELL <= self.above) {
+            return Err("a page that starts under its first line");
+        }
         self.lines.iter().try_for_each(|line| line.check(self.columns, self))
     }
 }
@@ -256,6 +324,13 @@ impl Page {
 impl Line {
     /// Whether it is one of `page`'s, `columns` wide.
     pub fn check(&self, columns: u16, page: &Page) -> Result<(), &'static str> {
+        let form = self.form.unwrap_or_default();
+        if form.height < CELL || !(CELL as u16..=MOST_SIZE).contains(&form.size) || form.height > MOST_HEIGHT {
+            return Err("a line of no such size");
+        }
+        if form.figure.is_some_and(|figure| figure.size.contains(&0) || figure.size[0] > MOST_HEIGHT || figure.size[1] > form.height) {
+            return Err("a figure of no such size");
+        }
         if self.spans.iter().map(|span| span.text.cells()).sum::<usize>() > usize::from(columns)
             || self.input_column.is_some_and(|column| column >= columns)
             || self.selected.is_some_and(|[first, last]| first > last || last >= columns)
@@ -290,6 +365,7 @@ mod tests {
                 prompt_cells: true,
                 input_column: Some(2),
                 selected: Some([1, 3]),
+                form: Some(Form { height: 1200, figure: Some(Figure { number: 7, column: 2, size: [3050, 1170], frame: None }), ..Form::default() }),
             },
             Line::default(),
             Line { prompt: Prompt::Continuation, ..Line::default() },
@@ -302,11 +378,12 @@ mod tests {
             columns: 312,
             rows: 24,
             lines,
+            above: 11,
             styles,
             links: vec!["https://example.org/ü".into()],
             colors: None,
             cursor: Cursor {
-                at: Some([311, 23]),
+                at: None,
                 shape: CursorShape::Bar,
                 visible: true,
                 blinking: true,
@@ -332,5 +409,18 @@ mod tests {
         assert_eq!(refused(&|page| page.lines[1].selected = Some([3, 312])), "a row wider than the page");
         assert_eq!(refused(&|page| page.lines[0].spans[0].style = 3), "a style or a link that is not there");
         assert_eq!(refused(&|page| page.links.clear()), "a style or a link that is not there");
+        assert_eq!(refused(&|page| page.cursor.at = Some([0, 1])), "a cursor on lines of other heights");
+        assert_eq!(refused(&|page| page.above = 12), "a page that starts under its first line");
+        assert_eq!(refused(&|page| page.lines[0].form = None), "a page that starts under its first line");
+        let form = |change: &dyn Fn(&mut Form)| refused(&|page| change(page.lines[0].form.as_mut().unwrap()));
+        assert_eq!(form(&|form| form.size = 99), "a line of no such size");
+        assert_eq!(form(&|form| form.height = u32::MAX), "a line of no such size");
+        assert_eq!(form(&|form| form.figure.as_mut().unwrap().size[1] = 1201), "a figure of no such size");
+    }
+
+    #[test]
+    fn a_line_is_under_those_before_it() {
+        assert_eq!(page().tops().take(4).collect::<Vec<_>>(), [-1100, 100, 200, 300]);
+        assert!(!page().is_even());
     }
 }

@@ -63,6 +63,8 @@ pub(crate) struct Around<'a> {
     pub(crate) colors: &'a Colors,
     pub(crate) theme: &'a Theme,
     pub(crate) y: u16,
+    /// Which row of cells it is drawn in: see `Band`.
+    pub(crate) at: u16,
     pub(crate) links: &'a [LinkCells],
     /// The columns that composed text is drawn in, in place of what they have.
     pub(crate) composed: Option<Range<u16>>,
@@ -192,7 +194,7 @@ impl Builder {
     }
 
     fn draw(&mut self, row: &mut Row, selected: Option<[u16; 2]>, around: &Around<'_>, reader: &mut Reader<'_>) {
-        let Around { page, colors, theme, y, links, ref composed } = *around;
+        let Around { page, colors, theme, y, at: row_at, links, ref composed } = *around;
         let mut shaped = self.shaped.iter().peekable();
         // The style of the cell before, resolved.
         let mut last: Option<(u16, Resolved)> = None;
@@ -226,7 +228,7 @@ impl Builder {
                 let color = [r, g, b, 255];
                 match row.fills.last_mut() {
                     Some(last) if last.color == color && u32::from(last.cell[0]) + last.cells == u32::from(x) => last.cells += 1,
-                    _ => row.fills.push(Fill { cell: [x, y], cells: 1, color }),
+                    _ => row.fills.push(Fill { cell: [x, row_at], cells: 1, color }),
                 }
             }
             if of.style.flags & Style::INVISIBLE != 0 {
@@ -236,7 +238,7 @@ impl Builder {
             let alpha = if of.style.flags & Style::FAINT != 0 { FAINT } else { 255 };
             let mut put = |placed: Placed, [right, up]: [i16; 2], [r, g, b]: [u8; 3]| {
                 if !placed.size.contains(&0) {
-                    let glyph = glyph_of(&placed, [x, y], [r, g, b, alpha], behind);
+                    let glyph = glyph_of(&placed, [x, row_at], [r, g, b, alpha], behind);
                     let offset = [glyph.offset[0] + right, glyph.offset[1] + up];
                     row.glyphs.push(Glyph { offset, ..glyph });
                 }

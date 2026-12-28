@@ -1,7 +1,9 @@
 //! Draws cells of one size with wgpu: see cells.wgsl.
 use crate::context::{Context, Frame, Target};
+use crate::pictures::Image;
 use nfm_lines::pictures::Layer;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::mem::{offset_of, size_of, size_of_val};
 use wgpu::VertexFormat as Format;
 
@@ -50,13 +52,6 @@ pub(crate) struct Quad {
     pub(crate) size: [f32; 2],
     /// The part of the picture that is drawn: its place and its size.
     pub(crate) source: [[f32; 2]; 2],
-}
-
-/// The pixels of a picture: four bytes each, with a straight alpha.
-#[derive(Clone, Copy)]
-pub(crate) struct Pixels<'a> {
-    pub(crate) size: [u32; 2],
-    pub(crate) rgba: &'a [u8],
 }
 
 /// As in cells.wgsl.
@@ -327,7 +322,7 @@ impl Vertices {
         context.queue().write_buffer(buffer, 0, bytes(items));
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, which: std::ops::Range<u32>) {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, which: Range<u32>) {
         if let Some(buffer) = self.buffer.as_ref().filter(|_| !which.is_empty()) {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..4, which);
@@ -348,19 +343,33 @@ pub(crate) struct Canvas {
     glyphs: Vertices,
     cursor: Vertices,
     quads: Vertices,
-    /// The layer of each of them, and which pixels it has, by the number they are
-    /// known by.
+    /// The layer of each of them, and its picture: see `Image::made`.
     placed: Vec<(Layer, u64)>,
     pictures: HashMap<u64, wgpu::BindGroup>,
-    pub(crate) bound: Bound,
+    /// The first is for the text of a terminal, and the others for that of other sizes.
+    pub(crate) bound: Vec<Bound>,
     #[cfg(any(test, feature = "inspect"))]
     counted: crate::context::Counted,
 }
 
+/// Rows of cells of one size, by what of `Canvas::set` they are. All of a terminal are one.
+pub(crate) struct Band {
+    /// Where its first cell is from the picture's, and the size of a cell, in pixels.
+    pub(crate) at: [f32; 2],
+    pub(crate) cell: [f32; 2],
+    /// Which of `Canvas::bound` its glyphs are in.
+    pub(crate) bound: usize,
+    pub(crate) fills: Range<u32>,
+    pub(crate) glyphs: Range<u32>,
+}
+
 /// All that a picture is drawn from but for `Canvas::set`.
-pub(crate) struct View {
+pub(crate) struct View<'a> {
     pub(crate) size: [u32; 2],
     pub(crate) cell: [u32; 2],
+    pub(crate) bands: &'a [Band],
+    /// Nothing is drawn above the first cell, nor this many pixels under that.
+    pub(crate) clip: Option<u32>,
     /// What is left of and above the first cell, in pixels.
     pub(crate) edge: [u32; 2],
     pub(crate) background: [u8; 3],
@@ -398,15 +407,14 @@ impl Canvas {
         self.glyphs.set(&self.context, glyphs);
     }
 
-    /// Have these pictures from the next picture on, and no others. `pixels` are
-    /// asked for once for each number.
-    pub(crate) fn place<'a>(&mut self, quads: &[Quad], placed: Vec<(Layer, u64)>, pixels: impl Fn(u64) -> Pixels<'a>) {
-        self.pictures.retain(|known, _| placed.iter().any(|(_, number)| number == known));
-        for (_, number) in &placed {
-            self.pictures.entry(*number).or_insert_with(|| {
-                let Pixels { size, rgba } = pixels(*number);
+    /// Have these pictures from the next picture on, and no others.
+    pub(crate) fn place(&mut self, quads: &[Quad], placed: Vec<(Layer, &Image)>) {
+        self.pictures.retain(|known, _| placed.iter().any(|(_, image)| image.made == *known));
+        for (_, image) in &placed {
+            self.pictures.entry(image.made).or_insert_with(|| {
+                let Image { size, rgba, .. } = *image;
                 let pipelines = self.context.cells();
-                let texture = texture_of(self.context.device(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
+                let texture = texture_of(self.context.device(), *size, wgpu::TextureFormat::Rgba8UnormSrgb);
                 self.context.queue().write_texture(
                     texture.as_image_copy(),
                     rgba,
@@ -424,7 +432,7 @@ impl Canvas {
             });
         }
         self.quads.set(&self.context, quads);
-        self.placed = placed;
+        self.placed = placed.into_iter().map(|(layer, image)| (layer, image.made)).collect();
     }
 
     fn draw_pictures(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &Pipelines, globals: &Globals, layer: Layer) {
@@ -436,7 +444,7 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn draw(&mut self, view: &View) -> Frame {
+    pub(crate) fn draw(&mut self, view: &View<'_>) -> Frame {
         if self.target.as_ref().is_none_or(|target| target.size != view.size) {
             self.target = Some(Target::new(view.size));
         }
@@ -455,6 +463,11 @@ impl Canvas {
             cursor_cells,
             cursor_text: [r, g, b, 255],
         };
+        let of = |band: &Band| Globals {
+            shift: [0, 1].map(|i| globals.shift[i] + band.at[i] * globals.scale[i]),
+            cell: band.cell,
+            ..globals
+        };
         let pipelines = self.context.cells();
         let mut encoder = self.context.device().create_command_encoder(&Default::default());
         {
@@ -468,19 +481,29 @@ impl Canvas {
                 })],
                 ..Default::default()
             });
+            if let Some(under) = view.clip {
+                let top = view.edge[1].min(view.size[1]);
+                pass.set_scissor_rect(0, top, view.size[0], under.min(view.size[1] - top));
+            }
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::UnderCells);
             pass.set_pipeline(&pipelines.fill);
-            pass.set_immediates(0, bytes(&[globals]));
-            self.fills.draw(&mut pass, 0..self.fills.count);
+            for band in view.bands {
+                pass.set_immediates(0, bytes(&[of(band)]));
+                self.fills.draw(&mut pass, band.fills.clone());
+            }
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::UnderText);
             pass.set_pipeline(&pipelines.text);
             pass.set_immediates(0, bytes(&[globals]));
-            pass.set_bind_group(0, self.bound.group.as_ref().expect("the textures of a font"), &[]);
+            pass.set_bind_group(0, self.bound[0].group.as_ref().expect("the textures of a font"), &[]);
             // A block is under all text, and the others are over it.
             if cursor_cells > 0 {
                 self.cursor.draw(&mut pass, 0..self.cursor.count);
             }
-            self.glyphs.draw(&mut pass, 0..self.glyphs.count);
+            for band in view.bands {
+                pass.set_immediates(0, bytes(&[of(band)]));
+                pass.set_bind_group(0, self.bound[band.bound].group.as_ref().expect("the textures of a font"), &[]);
+                self.glyphs.draw(&mut pass, band.glyphs.clone());
+            }
             if cursor_cells == 0 {
                 self.cursor.draw(&mut pass, 0..self.cursor.count);
             }

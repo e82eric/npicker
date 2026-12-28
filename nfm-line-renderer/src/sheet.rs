@@ -4,6 +4,7 @@ use crate::fonts::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
 use crate::cells::{Bound, Part, Textures};
 use crate::context::Context;
 use ahash::HashMap;
+use nfm_lines::CELL;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 /// How many texts are remembered with their glyphs. All are forgotten at once.
@@ -17,6 +18,8 @@ pub struct Sheet {
     context: Context,
     known: RwLock<Known>,
     textures: Mutex<Drawn>,
+    /// For text of other sizes: see `sized`.
+    others: Mutex<HashMap<u16, Option<Arc<Sheet>>>>,
 }
 
 #[derive(Default)]
@@ -39,7 +42,23 @@ struct Drawn {
 
 impl Sheet {
     pub fn new(fonts: Box<dyn Fonts>, context: &Context) -> Self {
-        Self { cell: fonts.cell(), fonts, context: context.clone(), known: Default::default(), textures: Default::default() }
+        Self { cell: fonts.cell(), fonts, context: context.clone(), known: Default::default(), textures: Default::default(), others: Default::default() }
+    }
+
+    /// The one for text that is `size` hundredths as large as this one's, made when it is
+    /// first asked for. None for this one, or if there is none, which is said once.
+    pub(crate) fn sized(&self, size: u16) -> Option<Arc<Self>> {
+        if u32::from(size) == CELL {
+            return None;
+        }
+        let mut others = self.others.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(other) = others.get(&size) {
+            return other.clone();
+        }
+        let made = self.fonts.sized(size).map(|fonts| Arc::new(Self::new(fonts, &self.context)));
+        let other = made.map_err(|error| self.context.report("Text of another size cannot be drawn", &error)).ok();
+        others.insert(size, other.clone());
+        other
     }
 
     /// Look something up in it. Others can too, but nothing is added while this

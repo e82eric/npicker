@@ -15,13 +15,13 @@ mod sheet;
 pub use cells::IMMEDIATE_SIZE;
 pub use context::{Context, Frame, Report};
 pub use fonts::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
-pub use pictures::{Album, Image, completes};
+pub use pictures::{Album, Figures, Image, completes};
 pub use sheet::Sheet;
 
-use cells::{Canvas, Fill, View};
+use cells::{Band, Canvas, Fill, View};
 use cursor::Composed;
 use nfm_lines::pictures::Pictures;
-use nfm_lines::{Colors, Line, Page};
+use nfm_lines::{CELL, Colors, Line, Page};
 use row::{Around, Builder, Row};
 use std::sync::Arc;
 
@@ -45,6 +45,8 @@ pub struct Scene<'a> {
     pub changed: &'a [u16],
     pub pictures: &'a Pictures,
     pub album: &'a Album,
+    /// The pixels of the lines that are figures: see `Drawer::figures`.
+    pub figures: &'a Figures,
     pub look: &'a Look<'a>,
     /// In pixels.
     pub size: [u32; 2],
@@ -97,6 +99,10 @@ pub struct Drawer {
     /// What all of them have, one after the other.
     fills: Vec<Fill>,
     glyphs: Vec<cells::Glyph>,
+    bands: Vec<Band>,
+    /// How large text is that is of another size, by the place in `Canvas::bound` of its
+    /// glyphs, less one.
+    sizes: Vec<(u16, Arc<Sheet>)>,
 }
 
 /// What rows are built from other than their lines.
@@ -104,6 +110,8 @@ pub struct Drawer {
 struct Built {
     columns: u16,
     rows: u16,
+    /// Each row is drawn in one that is its own.
+    even: bool,
     colors: Colors,
     /// Text is taken apart where it is.
     cursor: Option<[u16; 2]>,
@@ -139,12 +147,21 @@ impl Drawer {
             built: None,
             fills: Default::default(),
             glyphs: Default::default(),
+            bands: Default::default(),
+            sizes: Default::default(),
         }
     }
 
     /// How far the first cell is from the left and the top, in pixels.
     pub fn edges(&self) -> [u32; 2] {
         self.edge
+    }
+
+    /// The figures of `page` by their numbers, and how large each is drawn, in pixels. One
+    /// that has pixels of another size is stretched, and one without any is left out.
+    pub fn figures(&self, page: &Page) -> Vec<(u64, [u32; 2])> {
+        let figures = page.lines.iter().filter_map(|line| line.form?.figure);
+        figures.map(|figure| (figure.number, pixels(figure.size, self.sheet.cell))).collect()
     }
 
     /// Draw `page`, which has no pictures, by who does not know what of it is another
@@ -154,9 +171,9 @@ impl Drawer {
         let changed: Vec<u16> = (0..page.rows)
             .filter(|y| shown.as_ref().is_none_or(|shown| !page.draws_as(shown, usize::from(*y))))
             .collect();
-        let (pictures, album) = Default::default();
+        let (pictures, album, figures) = Default::default();
         let look = Look::plain(true, true);
-        let frame = self.draw(&Scene { page: &page, changed: &changed, pictures: &pictures, album: &album, look: &look, size })?;
+        let frame = self.draw(&Scene { page: &page, changed: &changed, pictures: &pictures, album: &album, figures: &figures, look: &look, size })?;
         self.shown = Some(page);
         Ok(frame)
     }
@@ -178,9 +195,13 @@ impl Drawer {
             Some(_) => None,
             None => cursor::cursor(page, colors, &theme, look, &self.rows, &mut self.sheet.read()),
         };
-        pictures::place(&mut self.canvas, &self.context, self.sheet.cell, scene.pictures, scene.album);
-        self.sheet.bind(&mut self.canvas.bound);
-        Ok(self.canvas.draw(&View { size: scene.size, cell: self.sheet.cell, edge: self.edge, background: colors.background, cursor }))
+        pictures::place(&mut self.canvas, &self.context, self.sheet.cell, scene);
+        self.canvas.bound.resize_with(1 + self.sizes.len(), Default::default);
+        for (sheet, bound) in [&self.sheet].into_iter().chain(self.sizes.iter().map(|(_, sheet)| sheet)).zip(&mut self.canvas.bound) {
+            sheet.bind(bound);
+        }
+        let clip = (!page.is_even()).then(|| u32::from(page.rows) * self.sheet.cell[1]);
+        Ok(self.canvas.draw(&View { size: scene.size, cell: self.sheet.cell, edge: self.edge, bands: &self.bands, clip, background: colors.background, cursor }))
     }
 
     /// Build the rows that are not as they were.
@@ -189,12 +210,13 @@ impl Drawer {
         let now = Built {
             columns: page.columns,
             rows: page.rows,
+            even: page.is_even(),
             colors: colors.clone(),
             cursor: page.cursor.at,
             composed: look.composed.to_owned(),
             links: look.links.to_vec(),
         };
-        let before = self.built.take().filter(|before| (before.columns, before.rows) == (now.columns, now.rows) && before.colors == now.colors);
+        let before = self.built.take().filter(|before| (before.columns, before.rows, before.even) == (now.columns, now.rows, now.even) && before.colors == now.colors);
         self.rows.resize_with(page.rows.into(), Row::default);
         let empty = Line::default();
         let mut any = false;
@@ -206,23 +228,83 @@ impl Drawer {
             any = true;
             let composed = composed.filter(|composed| composed.row == y);
             again |= composed.is_some();
-            let around = Around { page, colors, theme: &self.theme, y, links: look.links, composed: composed.map(|composed| composed.columns.clone()) };
+            let around = Around { page, colors, theme: &self.theme, y, at: if now.even { y } else { 0 }, links: look.links, composed: composed.map(|composed| composed.columns.clone()) };
             let line = page.lines.get(usize::from(y)).unwrap_or(&empty);
-            self.builder.build(row, line, &around, &mut self.sheet.read());
+            let sized = line.form.and_then(|form| self.sheet.sized(form.size));
+            self.builder.build(row, line, &around, &mut sized.as_ref().unwrap_or(&self.sheet).read());
         }
         // After all rows: which fonts are found depends on what was asked before.
         if let Some(composed) = composed.filter(|_| again) {
             composed.draw(&mut self.rows[usize::from(composed.row)], page.columns, colors, &mut self.sheet.read());
         }
+        let even = now.even;
         self.built = Some(now);
-        if any {
-            self.fills.clear();
-            self.glyphs.clear();
+        if any || !even {
+            self.gather(page);
+            self.canvas.set(&self.fills, &self.glyphs);
+        }
+    }
+
+    /// Have what all rows have one after the other, and where it is drawn.
+    fn gather(&mut self, page: &Page) {
+        self.fills.clear();
+        self.glyphs.clear();
+        self.bands.clear();
+        self.sizes.clear();
+        let cell = self.sheet.cell.map(|side| side as f32);
+        let mut gathered = [0, 0];
+        let mut band = |fills: &[Fill], glyphs: &[cells::Glyph], at, cell, bound| {
+            let from = std::mem::replace(&mut gathered, [fills.len() as u32, glyphs.len() as u32]);
+            Band { at, cell, bound, fills: from[0]..gathered[0], glyphs: from[1]..gathered[1] }
+        };
+        if page.is_even() {
             for row in &self.rows {
                 self.fills.extend_from_slice(&row.fills);
                 self.glyphs.extend_from_slice(&row.glyphs);
             }
-            self.canvas.set(&self.fills, &self.glyphs);
+            self.bands.push(band(&self.fills, &self.glyphs, [0.0; 2], cell, 0));
+            return;
+        }
+        // A line is so thick, and one around a figure is thicker.
+        let thin = (cell[1] / 20.0).round().max(1.0);
+        let wide = (cell[1] / 12.0).round().max(1.0);
+        let down = |place: i64| (place as f32 * cell[1] / CELL as f32).round();
+        for ((row, line), top) in self.rows.iter().zip(page.lines.iter().map(Some).chain(std::iter::repeat(None))).zip(page.tops()) {
+            self.fills.extend_from_slice(&row.fills);
+            self.glyphs.extend_from_slice(&row.glyphs);
+            let form = line.and_then(|line| line.form).unwrap_or_default();
+            let size = f32::from(form.size) / CELL as f32;
+            let (y, end) = (down(top), down(top + i64::from(form.height)));
+            let bound = match self.sheet.sized(form.size) {
+                None => 0,
+                Some(sheet) => 1 + self.sizes.iter().position(|(size, _)| *size == form.size).unwrap_or_else(|| {
+                    self.sizes.push((form.size, sheet));
+                    self.sizes.len() - 1
+                }),
+            };
+            self.bands.push(band(&self.fills, &self.glyphs, [0.0, y], cell.map(|side| side * size), bound));
+            // What is no text is a cell of its own size.
+            let mut put = |[r, g, b]: [u8; 3], at: [f32; 2], size: [f32; 2]| {
+                self.fills.push(Fill { cell: [0, 0], cells: 1, color: [r, g, b, 255] });
+                self.bands.push(band(&self.fills, &self.glyphs, at, size, 0));
+            };
+            if let Some(color) = form.rule {
+                let y = (y + (cell[1] * size).round()).min(end - thin);
+                put(color, [0.0, y], [f32::from(page.columns) * cell[0], thin]);
+            }
+            if let Some((figure, color)) = form.figure.and_then(|figure| Some((figure, figure.frame?))) {
+                let [width, height] = pixels(figure.size, self.sheet.cell).map(|side| side as f32);
+                let x = f32::from(figure.column) * cell[0];
+                put(color, [x, y], [width, wide]);
+                put(color, [x, y + height - wide], [width, wide]);
+                put(color, [x, y], [wide, height]);
+                put(color, [x + width - wide, y], [wide, height]);
+            }
         }
     }
+}
+
+/// What is so many hundredths of a cell, in pixels.
+fn pixels(size: [u32; 2], cell: [u32; 2]) -> [u32; 2] {
+    [0, 1].map(|i| ((u64::from(size[i]) * u64::from(cell[i]) + u64::from(CELL) / 2) / u64::from(CELL)).max(1) as u32)
 }

@@ -1602,10 +1602,11 @@ impl PreviewCopyMode {
         let top = (top as u64).min(document.rows().saturating_sub(rows as u64));
         let view = View {
             cursor: CellPosition { x: 0, y: top },
-            viewport_top: top,
+            viewport_top: top.into(),
             columns: document.columns(),
             total_rows: document.rows(),
             viewport_rows: rows.max(1) as u32,
+            ..View::default()
         };
         let mut mode = CopyMode::default();
         mode.start(revision, view);
@@ -1629,21 +1630,19 @@ impl PreviewCopyMode {
             search_service: None,
         }
     }
-    fn view(&self, rows: usize) -> View {
+    fn view(&self, rows: usize) -> View<'static> {
         View {
             cursor: self.mode.cursor,
-            viewport_top: self.top,
+            viewport_top: self.top.into(),
             viewport_rows: rows.max(1) as u32,
             columns: self.document.columns(),
             total_rows: self.document.rows(),
+            ..View::default()
         }
     }
     fn reveal(&mut self, rows: usize) {
-        self.top = crate::copy_controller::revealed_viewport_top(
-            self.mode.cursor,
-            self.view(rows),
-            self.mode.scroll_padding(),
-        );
+        let view = self.view(rows);
+        self.top = view.revealed(self.mode.cursor.y, self.mode.scroll_padding()).row;
     }
     /// Moves the cursor as little as leaves the viewport where it is: a
     /// cursor nearer the top or bottom than the scroll padding would scroll
@@ -1652,9 +1651,7 @@ impl PreviewCopyMode {
     pub(crate) fn keep_view(&mut self, rows: usize) {
         let view = self.view(rows);
         let padding = self.mode.scroll_padding();
-        if crate::copy_controller::revealed_viewport_top(self.mode.cursor, view, padding)
-            == self.top
-        {
+        if view.revealed(self.mode.cursor.y, padding).row == self.top {
             return;
         }
         let height = (rows.max(1) as u64).min(view.total_rows.max(1));
@@ -1789,7 +1786,7 @@ impl PreviewCopyMode {
                             |row| self.document.row(row).map(|row| row.text),
                             |cell| self.shown(cell),
                         );
-                        self.top = quick.view.paged(down).viewport_top;
+                        self.top = quick.view.paged(down).viewport_top.row;
                         if !self.show_quick_select(paged) {
                             return !from_copy;
                         }
@@ -1812,7 +1809,7 @@ impl PreviewCopyMode {
                             }
                         };
                         if let Some(top) = update.viewport_top {
-                            self.top = top;
+                            self.top = top.row;
                         }
                         if let Some(delay) = update.repaint_after {
                             ctx.request_repaint_after(delay);
@@ -1986,7 +1983,7 @@ impl PreviewCopyMode {
                 }
             };
             if let Some(top) = update.viewport_top {
-                self.top = top;
+                self.top = top.row;
             }
             if let Some(delay) = update.repaint_after {
                 ctx.request_repaint_after(delay);
@@ -2064,7 +2061,7 @@ impl PreviewCopyMode {
         {
             Ok(update) => {
                 if let Some(top) = update.viewport_top {
-                    self.top = top;
+                    self.top = top.row;
                 }
             }
             Err(error) => self.search_error = Some(error),

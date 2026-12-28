@@ -8,29 +8,7 @@ pub struct CellPosition {
     pub x: u32,
     pub y: u64,
 }
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct View {
-    pub cursor: CellPosition,
-    pub viewport_top: u64,
-    pub total_rows: u64,
-    pub viewport_rows: u32,
-    pub columns: u32,
-}
-
-impl View {
-    /// The same view a page further down, or up, as far as there are rows.
-    pub fn paged(mut self, down: bool) -> Self {
-        let height = u64::from(self.viewport_rows);
-        let max_top = self.total_rows.saturating_sub(height);
-        self.viewport_top = if down {
-            self.viewport_top.saturating_add(height).min(max_top)
-        } else {
-            self.viewport_top.saturating_sub(height).min(max_top)
-        };
-        self
-    }
-}
+pub use crate::view::{CELL, Heights, Top, View};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -886,13 +864,14 @@ impl CopyMode {
                 {
                     return None;
                 }
-                let top = view.viewport_top.min(last_row);
-                let bottom = top
-                    .saturating_add(u64::from(view.viewport_rows - 1))
-                    .min(last_row);
+                // None is all in view if one is higher than that.
+                let [top, bottom] = match view.whole(0) {
+                    [first, last] if first <= last => [first, last],
+                    _ => [view.viewport_top.row; 2],
+                };
                 cell.y = match motion {
                     Motion::ViewportTop => top.saturating_add(u64::from(count - 1)).min(bottom),
-                    Motion::ViewportMiddle => top + (bottom - top + 1) / 2,
+                    Motion::ViewportMiddle => view.row_at((view.start(top) + view.end(bottom)) / 2),
                     Motion::ViewportBottom => bottom.saturating_sub(u64::from(count - 1)).max(top),
                     _ => unreachable!(),
                 };
@@ -912,12 +891,12 @@ impl CopyMode {
                 } else {
                     rows
                 };
+                // From one row to another, though that is higher than the step.
+                let (from, step) = (view.start(cell.y), step.saturating_mul(u64::from(count) * u64::from(CELL)));
                 cell.y = if matches!(motion, Motion::PageUp | Motion::HalfPageUp) {
-                    cell.y.saturating_sub(step.saturating_mul(u64::from(count)))
+                    view.row_at(from.saturating_sub(step)).min(cell.y.saturating_sub(1))
                 } else {
-                    cell.y
-                        .saturating_add(step.saturating_mul(u64::from(count)))
-                        .min(last_row)
+                    view.row_at(from.saturating_add(step)).max(cell.y + 1).min(last_row)
                 };
                 cell.x = self.preferred_x.min(self.columns - 1);
             }
@@ -1459,23 +1438,11 @@ impl CopyMode {
         self.rows
     }
 
-    pub fn positioned_viewport_top(&self, position: ViewportPosition, view: View) -> Option<u64> {
+    pub fn positioned_viewport_top(&self, position: ViewportPosition, view: View) -> Option<Top> {
         if view.viewport_rows == 0 || view.total_rows != self.rows || view.columns != self.columns {
             return None;
         }
-        let height = u64::from(view.viewport_rows);
-        let padding = u64::from(self.scroll_padding()).min((height - 1) / 2);
-        let offset = match position {
-            ViewportPosition::Top => padding,
-            ViewportPosition::Center => height / 2,
-            ViewportPosition::Bottom => height - 1 - padding,
-        };
-        Some(
-            self.cursor
-                .y
-                .saturating_sub(offset)
-                .min(self.rows.saturating_sub(height)),
-        )
+        Some(view.positioned(self.cursor.y, position, self.scroll_padding()))
     }
 
     /// Scroll physical rows, moving the cursor only to keep it within the
@@ -1485,7 +1452,7 @@ impl CopyMode {
         down: bool,
         count: u32,
         view: View,
-    ) -> Option<(u64, CellPosition)> {
+    ) -> Option<(Top, CellPosition)> {
         if self.rows == 0
             || self.columns == 0
             || view.viewport_rows == 0
@@ -1494,23 +1461,20 @@ impl CopyMode {
         {
             return None;
         }
-        let height = u64::from(view.viewport_rows).min(self.rows);
-        let max_top = self.rows - height;
-        let current = view.viewport_top.min(max_top);
-        let top = if down {
-            current.saturating_add(u64::from(count)).min(max_top)
-        } else {
-            current.saturating_sub(u64::from(count))
-        };
+        let current = view.within(view.viewport_top);
+        let top = view.moved(down, count.into());
         // A clamped scroll at either boundary must not move the cursor.
         if top == current {
             return Some((top, self.cursor));
         }
-        let padding = u64::from(self.scroll_padding()).min((height - 1) / 2);
-        let y = self
-            .cursor
-            .y
-            .clamp(top + padding, top + height - 1 - padding);
+        let view = View { viewport_top: top, ..view };
+        let [first, last] = view.whole(view.padding(self.scroll_padding(), CELL.into()));
+        let y = if first <= last {
+            self.cursor.y.clamp(first, last)
+        } else {
+            let seen = view.visible();
+            self.cursor.y.clamp(seen.start, seen.end - 1)
+        };
         let x = if y == self.cursor.y {
             self.cursor.x
         } else {
@@ -2141,11 +2105,8 @@ pub fn matches_in_view(
     mut read: impl FnMut(u64) -> Option<TextRow>,
     mut visible: impl FnMut(CellPosition) -> bool,
 ) -> Option<Vec<CellRange>> {
-    let bottom = view
-        .viewport_top
-        .saturating_add(u64::from(view.viewport_rows))
-        .min(view.total_rows);
-    let mut row = view.viewport_top;
+    let seen = view.visible();
+    let mut row = seen.start;
     // Include the beginning of the first logical line.
     while row > 0 && read(row - 1)?.wraps_to_next {
         row -= 1;
@@ -2168,7 +2129,7 @@ pub fn matches_in_view(
             for (found_start, found_end) in matches(patterns, &text) {
                 let start = points[found_start];
                 let end = points[found_end - 1];
-                if start.y >= view.viewport_top && start.y < bottom && visible(start) {
+                if seen.contains(&start.y) && visible(start) {
                     if ranges.len() >= 200_000 {
                         return None;
                     }
@@ -2177,7 +2138,7 @@ pub fn matches_in_view(
             }
             text.clear();
             points.clear();
-            if row >= bottom {
+            if row >= seen.end {
                 break;
             }
         }
@@ -2883,7 +2844,7 @@ mod tests {
                 columns: 8,
                 total_rows: 3,
                 viewport_rows: 3,
-                viewport_top: 0,
+                ..View::default()
             };
             mode.start(1, view);
             mode.toggle_visual(visual_mode);
@@ -3173,33 +3134,33 @@ mod tests {
         let view = View {
             columns: mode.columns,
             total_rows: 100,
-            viewport_top: 40,
+            viewport_top: 40.into(),
             viewport_rows: 20,
             ..Default::default()
         };
         assert_eq!(
             mode.scrolled_viewport_target(true, 1, view),
-            Some((41, mode.cursor))
+            Some((41.into(), mode.cursor))
         );
         assert_eq!(
             mode.scrolled_viewport_target(false, 1, view),
-            Some((39, mode.cursor))
+            Some((39.into(), mode.cursor))
         );
         assert_eq!(
             mode.scrolled_viewport_target(true, 10, view),
-            Some((50, CellPosition { x: 3, y: 52 }))
+            Some((50.into(), CellPosition { x: 3, y: 52 }))
         );
         assert_eq!(
             mode.scrolled_viewport_target(false, 10, view),
-            Some((30, CellPosition { x: 3, y: 47 }))
+            Some((30.into(), CellPosition { x: 3, y: 47 }))
         );
         assert_eq!(
             mode.scrolled_viewport_target(true, u32::MAX, view),
-            Some((80, CellPosition { x: 3, y: 82 }))
+            Some((80.into(), CellPosition { x: 3, y: 82 }))
         );
         assert_eq!(
             mode.scrolled_viewport_target(false, u32::MAX, view),
-            Some((0, CellPosition { x: 3, y: 17 }))
+            Some((0.into(), CellPosition { x: 3, y: 17 }))
         );
         assert_eq!(mode.visual_anchor, Some(mode.cursor));
         assert_eq!(
@@ -3207,22 +3168,22 @@ mod tests {
                 false,
                 1,
                 View {
-                    viewport_top: 0,
+                    viewport_top: 0.into(),
                     ..view
                 }
             ),
-            Some((0, mode.cursor))
+            Some((0.into(), mode.cursor))
         );
         assert_eq!(
             mode.scrolled_viewport_target(
                 true,
                 1,
                 View {
-                    viewport_top: 80,
+                    viewport_top: 80.into(),
                     ..view
                 }
             ),
-            Some((80, mode.cursor))
+            Some((80.into(), mode.cursor))
         );
         assert_eq!(
             mode.scrolled_viewport_target(
@@ -3230,11 +3191,11 @@ mod tests {
                 1,
                 View {
                     viewport_rows: 1,
-                    viewport_top: 49,
+                    viewport_top: 49.into(),
                     ..view
                 }
             ),
-            Some((50, mode.cursor))
+            Some((50.into(), mode.cursor))
         );
         assert!(
             mode.scrolled_viewport_target(
@@ -3261,17 +3222,17 @@ mod tests {
         assert_eq!(mode.scroll_padding(), 2);
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Top, view),
-            Some(48)
+            Some(48.into())
         );
         mode.set_scroll_padding(0);
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Top, view),
-            Some(50)
+            Some(50.into())
         );
         mode.set_scroll_padding(4);
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Top, view),
-            Some(46)
+            Some(46.into())
         );
     }
 
@@ -3290,39 +3251,39 @@ mod tests {
         };
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Top, view),
-            Some(50)
+            Some(50.into())
         );
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Center, view),
-            Some(42)
+            Some(42.into())
         );
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Bottom, view),
-            Some(35)
+            Some(35.into())
         );
         assert_eq!(mode.cursor, cursor);
         assert_eq!(mode.visual_anchor, anchor);
         mode.cursor.y = 2;
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Center, view),
-            Some(0)
+            Some(0.into())
         );
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Bottom, view),
-            Some(0)
+            Some(0.into())
         );
         mode.cursor.y = 99;
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Top, view),
-            Some(80)
+            Some(80.into())
         );
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Center, view),
-            Some(80)
+            Some(80.into())
         );
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Bottom, view),
-            Some(80)
+            Some(80.into())
         );
         let empty_view = View {
             viewport_rows: 0,
@@ -3348,7 +3309,7 @@ mod tests {
         let mode = copy_at(0, 2, 5);
         assert_eq!(
             mode.positioned_viewport_top(ViewportPosition::Top, short_view),
-            Some(0)
+            Some(0.into())
         );
     }
 
@@ -4683,7 +4644,7 @@ mod tests {
             },
         );
         let view = View {
-            viewport_top: 30,
+            viewport_top: 30.into(),
             viewport_rows: 20,
             total_rows: 100,
             columns: 10,
@@ -4713,7 +4674,7 @@ mod tests {
             },
         );
         let view = View {
-            viewport_top: 80,
+            viewport_top: 80.into(),
             viewport_rows: 20,
             total_rows: 100,
             columns: 5,
@@ -4740,7 +4701,7 @@ mod tests {
         let paths = [regex::Regex::new(r"[\w/]+\.\w+").unwrap()];
         let at = |x, y| CellPosition { x, y };
         let all = View {
-            viewport_top: 0,
+            viewport_top: 0.into(),
             viewport_rows: 5,
             total_rows: 5,
             columns: 10,
@@ -4757,7 +4718,7 @@ mod tests {
         );
         // One that starts above the rows shown is left out, though the line
         // it is on is read from its start; so is one that is not visible.
-        let lower = View { viewport_top: 1, viewport_rows: 2, ..all };
+        let lower = View { viewport_top: 1.into(), viewport_rows: 2, ..all };
         assert_eq!(
             matches_in_view(lower, &paths, read, |_| true).unwrap(),
             [CellRange { start: at(4, 2), end: at(2, 3) }]

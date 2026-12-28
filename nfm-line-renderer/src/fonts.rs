@@ -81,6 +81,9 @@ pub trait Fonts: Send + Sync {
     /// The glyphs of a text, from the left. It is of one face, and what joins in it may
     /// be joined: whoever asks takes it apart where that must not be.
     fn shape(&self, text: &[Char], face: Face) -> Result<Vec<Shaped>, String>;
+    /// The same fonts for text that is `size` hundredths as large. The cell of that need not
+    /// be so much larger to the pixel.
+    fn sized(&self, size: u16) -> Result<Box<dyn Fonts>, String>;
     /// How many cells a character takes alone: none for one that goes on another, and at
     /// most two.
     fn width(&self, character: char) -> u8;
