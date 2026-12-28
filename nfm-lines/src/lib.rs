@@ -331,7 +331,9 @@ impl Line {
         if form.figure.is_some_and(|figure| figure.size.contains(&0) || figure.size[0] > MOST_HEIGHT || figure.size[1] > form.height) {
             return Err("a figure of no such size");
         }
-        if self.spans.iter().map(|span| span.text.cells()).sum::<usize>() > usize::from(columns)
+        // Larger text has room for fewer cells.
+        let room = (usize::from(columns) * CELL as usize / usize::from(form.size)).max(1);
+        if self.spans.iter().map(|span| span.text.cells()).sum::<usize>() > room
             || self.input_column.is_some_and(|column| column >= columns)
             || self.selected.is_some_and(|[first, last]| first > last || last >= columns)
         {
@@ -413,6 +415,7 @@ mod tests {
         assert_eq!(refused(&|page| page.above = 12), "a page that starts under its first line");
         assert_eq!(refused(&|page| page.lines[0].form = None), "a page that starts under its first line");
         let form = |change: &dyn Fn(&mut Form)| refused(&|page| change(page.lines[0].form.as_mut().unwrap()));
+        assert_eq!(form(&|form| form.size = 200), "a row wider than the page");
         assert_eq!(form(&|form| form.size = 99), "a line of no such size");
         assert_eq!(form(&|form| form.height = u32::MAX), "a line of no such size");
         assert_eq!(form(&|form| form.figure.as_mut().unwrap().size[1] = 1201), "a figure of no such size");

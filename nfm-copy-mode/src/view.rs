@@ -99,9 +99,16 @@ impl View<'_> {
         if self.place(top) >= place { top } else { self.next(top) }
     }
 
+    /// The one after `top`, or that if it is the last.
     fn next(&self, top: Top) -> Top {
         let into = Top { into: top.into + 1, ..top };
-        if self.place(into) + u64::from(CELL) <= self.end(top.row) { into } else { Top::from(top.row + 1) }
+        if self.place(into) + u64::from(CELL) <= self.end(top.row) {
+            into
+        } else if top.row + 1 < self.total_rows {
+            Top::from(top.row + 1)
+        } else {
+            top
+        }
     }
 
     /// The last that it can start at.
@@ -109,9 +116,10 @@ impl View<'_> {
         self.top_after(self.start(self.total_rows).saturating_sub(self.height()))
     }
 
-    /// `top`, or the last there can be.
+    /// `top`, or the last there can be: of its row too, which can be lower than it was.
     pub fn within(&self, top: Top) -> Top {
-        self.top_before(self.place(top)).min(self.last_top())
+        let last = self.end(top.row).saturating_sub(CELL.into());
+        self.top_before(self.place(top).min(last)).min(self.last_top())
     }
 
     /// Where it starts once it went so many cells down, or up, as far as there are any. It
@@ -278,6 +286,17 @@ mod tests {
         assert_eq!(low.moved(true, 1), 5.into());
         assert_eq!(view(&heights, 5, 0, 3).moved(false, 1), 4.into());
         assert_eq!(view(&heights, 5, 0, 3).moved(false, 3), Top { row: 3, into: 11 });
+    }
+
+    #[test]
+    fn it_starts_in_a_row_that_there_is() {
+        let heights = page();
+        // Further into the picture than that is high.
+        assert_eq!(view(&heights, 3, 40, 3).within(Top { row: 3, into: 40 }), Top { row: 3, into: 11 });
+        // The last is a heading, and the view is lower than that.
+        let heights = Heights::new([100, 170]);
+        let one = View { total_rows: 2, ..view(&heights, 1, 0, 1) };
+        assert_eq!((one.last_top(), one.moved(true, 1), one.visible()), (1.into(), 1.into(), 1..2));
     }
 
     #[test]

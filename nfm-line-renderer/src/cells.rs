@@ -5,6 +5,7 @@ use nfm_lines::pictures::Layer;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::mem::{offset_of, size_of, size_of_val};
+use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::VertexFormat as Format;
 
 /// Cells of a row that have one color behind them.
@@ -196,7 +197,8 @@ impl Pipelines {
 #[derive(Default)]
 pub(crate) struct Textures {
     of: [Option<wgpu::Texture>; 2],
-    /// Another whenever one of them is.
+    /// Another whenever one of them is, and no two sheets have the same: what is bound
+    /// can go from one to another.
     made: u64,
     /// It was said that one cannot be as large as the font's.
     full: bool,
@@ -230,7 +232,8 @@ impl Textures {
         if held.as_ref().is_none_or(|texture| texture.width() != side) {
             match context.fits([side, side]) {
                 Ok(()) => {
-                    self.made += 1;
+                    static MADE: AtomicU64 = AtomicU64::new(1);
+                    self.made = MADE.fetch_add(1, Ordering::Relaxed);
                     let format = if colored { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::R8Unorm };
                     *held = Some(texture_of(context.device(), [side, side], format));
                     part = [[0, 0], [side, side]];
