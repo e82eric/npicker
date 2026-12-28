@@ -8,7 +8,7 @@ supply the stores, search, pickers and previews.
 |---|---|
 | [`nfm-egui`](nfm-egui/README.md) | The embedded picker control: search UI, previews, copy mode and ANSI parsing |
 | `nfm-copy-mode` | Copy mode without a window: its keys, motions, selections and search |
-| `nfm-lines` | Styled rows of text and the pictures among them as plain data, and how changes to them are sent |
+| `nfm-lines` | Styled rows of text and the pictures among them as plain data |
 | `nfm-line-renderer` | Draws those rows with wgpu, in a font that its host has. NFM does not use it yet; nterm does |
 | `nfm-search-core` | Compact UTF-8 item stores, published snapshots and parallel fuzzy search |
 | `nfm-file-system` | Background filesystem walker and its search store |

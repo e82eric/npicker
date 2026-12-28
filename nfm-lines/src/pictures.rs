@@ -1,9 +1,6 @@
 //! The pictures that programs put among a terminal's text, with the Kitty
-//! graphics protocol. Where they are is sent with the rows. Their pixels are
-//! sent once, in pieces, which come when they come: until then, what is drawn
-//! goes without.
-use super::form;
-use bincode::Options as _;
+//! graphics protocol. They are known by the number of their pixels, which come
+//! on their own, and when they come: until then, what is drawn goes without.
 use serde::{Deserialize, Serialize};
 
 /// Where a terminal shows pictures, those drawn first before the others.
@@ -43,29 +40,4 @@ pub enum Layer {
     /// Over the backgrounds and under the text.
     UnderText = 1,
     OverText = 2,
-}
-
-/// A part of a picture, which is sent as the file of one: a PNG.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Piece {
-    pub image: u32,
-    /// As in `Placed`.
-    pub pixels: u64,
-    /// How long the file is.
-    pub length: u32,
-    /// Where in it the bytes are. Those of one picture come in turn, with none
-    /// of another's between them.
-    pub from: u32,
-    pub bytes: Vec<u8>,
-}
-
-impl Piece {
-    pub fn encode(&self) -> Vec<u8> {
-        form().serialize(self).expect("a piece serializes")
-    }
-
-    /// The piece `encode` gave these bytes for.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        form().deserialize(bytes).map_err(|error| error.to_string())
-    }
 }

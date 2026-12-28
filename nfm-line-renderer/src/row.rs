@@ -8,7 +8,7 @@ use nfm_lines::{Color, Colors, Line, Page, Style, Text, Underline};
 use crate::LinkCells;
 use std::ops::Range;
 
-/// Where a program can have a picture drawn, by a protocol that nterm's rows know
+/// Where a program can have a picture drawn, by a protocol that these rows know
 /// nothing of. It is drawn as a space.
 const PLACEHOLDER: u32 = 0x10eeee;
 /// It covers its cell, so that what is behind it is not seen.

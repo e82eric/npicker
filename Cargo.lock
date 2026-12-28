@@ -1503,7 +1503,6 @@ dependencies = [
 name = "nfm-lines"
 version = "0.1.0"
 dependencies = [
- "bincode",
  "serde",
 ]
 

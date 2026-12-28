@@ -35,11 +35,6 @@ impl Image {
         self.image
     }
 
-    /// In pixels.
-    pub fn size(&self) -> [u32; 2] {
-        self.size
-    }
-
     fn has(&self, [at, size]: [[u32; 2]; 2]) -> bool {
         [0, 1].iter().all(|i| at[*i].checked_add(size[*i]).is_some_and(|end| end <= self.size[*i]))
     }
@@ -95,7 +90,7 @@ pub fn completes(now: &Album, before: &Album, pictures: &Pictures) -> bool {
 
 /// The pixels of a picture. Until those that it has now have come, they are the
 /// last there are of it.
-pub fn image_of<'a>(album: &'a Album, placed: &Placed) -> Option<(u64, &'a Arc<Image>)> {
+fn image_of<'a>(album: &'a Album, placed: &Placed) -> Option<(u64, &'a Arc<Image>)> {
     let now = album.get(&placed.pixels).map(|image| (placed.pixels, image));
     now.or_else(|| {
         let others = album.iter().filter(|(_, image)| image.image == placed.image);

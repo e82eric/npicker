@@ -2,13 +2,9 @@
 //! else drawn as one. Colors are left unresolved, so that the palette can
 //! change without the rows. How many cells a character takes is said by
 //! whoever made the rows, and is never worked out from the text again.
-//!
-//! `Page::encode` is how they are sent, and `screen` how only what changed is.
 
 pub mod pictures;
-pub mod screen;
 
-use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -67,9 +63,9 @@ pub enum Text {
     Filler,
 }
 
-/// The mark OSC 133 left on the row. It is Ghostty's own, which decides
-/// whether the row's background is drawn on into the padding, and it can be
-/// on a row that has no cell of a prompt.
+/// The mark OSC 133 left on the row, which can be on one that has no cell of a prompt. It,
+/// `Line::prompt_cells` and `Line::input_column` are for who reads the rows: nothing is
+/// drawn for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Prompt {
     #[default]
@@ -118,8 +114,7 @@ pub enum Color {
     Rgb([u8; 3]),
 }
 
-/// What the unresolved colors stand for, as Ghostty lays them out too.
-#[repr(C)]
+/// What the unresolved colors stand for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(into = "Vec<[u8; 3]>", try_from = "Vec<[u8; 3]>")]
 pub struct Colors {
@@ -216,13 +211,17 @@ impl Page {
         let empty = Line::default();
         let ours = self.lines.get(y).unwrap_or(&empty);
         let theirs = other.lines.get(y).unwrap_or(&empty);
-        (ours.prompt, ours.selected) == (theirs.prompt, theirs.selected)
+        ours.selected == theirs.selected
             && ours.spans.len() == theirs.spans.len()
             && ours.spans.iter().zip(&theirs.spans).all(|(a, b)| a.text == b.text && self.style(a) == other.style(b))
     }
 
     pub fn style(&self, span: &Span) -> Option<&Style> {
         self.styles.get(usize::from(span.style).checked_sub(1)?)
+    }
+
+    pub fn link(&self, span: &Span) -> Option<&str> {
+        self.links.get(usize::from(span.link).checked_sub(1)?).map(String::as_str)
     }
 }
 
@@ -239,29 +238,9 @@ impl Text {
     }
 }
 
-/// How all of this is sent, for what is sent with it. Numbers take a byte as long as
-/// they are small, and nothing is named, so the two ends must be of one version.
-pub fn form() -> impl bincode::Options {
-    bincode::DefaultOptions::new()
-}
-
 impl Page {
-    /// The page as it is sent.
-    pub fn encode(&self) -> Vec<u8> {
-        form().serialize(self).expect("a page serializes")
-    }
-
-    /// The page `encode` gave these bytes for. They can be of a daemon on
-    /// another machine, and be anything: what is given back is a page whose
-    /// indices are into its tables and whose rows fit it.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let page: Self = form().deserialize(bytes).map_err(|error| error.to_string())?;
-        page.check().map_err(str::to_owned)?;
-        Ok(page)
-    }
-
-    /// Whether its indices are into its tables and its rows fit it: to be asked of one
-    /// that came in something else than `decode` reads.
+    /// Whether its indices are into its tables and its rows fit it: to be asked of one that
+    /// comes from elsewhere.
     pub fn check(&self) -> Result<(), &'static str> {
         let rows = usize::from(self.rows);
         if self.columns == 0 || rows == 0 || self.lines.len() > rows {
@@ -276,7 +255,7 @@ impl Page {
 
 impl Line {
     /// Whether it is one of `page`'s, `columns` wide.
-    fn check(&self, columns: u16, page: &Page) -> Result<(), &'static str> {
+    pub fn check(&self, columns: u16, page: &Page) -> Result<(), &'static str> {
         if self.spans.iter().map(|span| span.text.cells()).sum::<usize>() > usize::from(columns)
             || self.input_column.is_some_and(|column| column >= columns)
             || self.selected.is_some_and(|[first, last]| first > last || last >= columns)
@@ -288,13 +267,6 @@ impl Line {
         };
         if self.spans.iter().all(known) { Ok(()) } else { Err("a style or a link that is not there") }
     }
-}
-
-/// How many rows each page of a history has, but the last: few, so that
-/// little memory is used at a time, and no more than can all be of other
-/// styles.
-pub fn history_step(columns: u16) -> u16 {
-    (u16::MAX / columns.max(1)).min(64)
 }
 
 #[cfg(test)]
@@ -345,22 +317,12 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_the_same_once_it_was_sent() {
-        let page = page();
-        assert_eq!(Page::decode(&page.encode()), Ok(page));
-    }
-
-    #[test]
-    fn a_page_that_was_cut_or_is_wrong_is_an_error() {
-        let good = page().encode();
-        for end in 0..good.len() {
-            assert!(Page::decode(&good[..end]).is_err(), "cut at {end}");
-        }
-        assert!(Page::decode(&[good.clone(), vec![0]].concat()).is_err());
+    fn a_page_that_is_wrong_is_an_error() {
+        assert_eq!(page().check(), Ok(()));
         let refused = |change: &dyn Fn(&mut Page)| {
             let mut page = page();
             change(&mut page);
-            Page::decode(&page.encode()).unwrap_err()
+            page.check().unwrap_err()
         };
         assert_eq!(refused(&|page| page.columns = 0), "a page of no such size");
         assert_eq!(refused(&|page| page.rows = 2), "a page of no such size");
@@ -370,21 +332,5 @@ mod tests {
         assert_eq!(refused(&|page| page.lines[1].selected = Some([3, 312])), "a row wider than the page");
         assert_eq!(refused(&|page| page.lines[0].spans[0].style = 3), "a style or a link that is not there");
         assert_eq!(refused(&|page| page.links.clear()), "a style or a link that is not there");
-    }
-
-    /// Whatever the bytes are, reading them ends with a page or an error.
-    #[test]
-    fn damaged_bytes_bring_nothing_down() {
-        let good = page().encode();
-        for at in 0..good.len() {
-            for byte in [0, 1, 0x7f, 250, 251, 252, 253, 254, 255] {
-                let mut bad = good.clone();
-                bad[at] = byte;
-                let _ = Page::decode(&bad);
-                // A length that claims far more than is there.
-                bad.splice(at..at + 1, [253, 255, 255, 255, 255, 255, 255, 255, byte]);
-                let _ = Page::decode(&bad);
-            }
-        }
     }
 }

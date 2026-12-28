@@ -15,7 +15,7 @@ mod sheet;
 pub use cells::IMMEDIATE_SIZE;
 pub use context::{Context, Frame, Report};
 pub use fonts::{Char, Face, Fit, Fonts, Glyph, Mark, Placed, Shaped};
-pub use pictures::{Album, Image, completes, image_of};
+pub use pictures::{Album, Image, completes};
 pub use sheet::Sheet;
 
 use cells::{Canvas, Fill, View};

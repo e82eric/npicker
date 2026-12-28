@@ -2,8 +2,7 @@
 name = "nfm-lines"
 version = "0.1.0"
 edition = "2024"
-description = "Styled rows of text and the pictures among them as plain data, and how they are sent"
+description = "Styled rows of text and the pictures among them as plain data"
 
 [dependencies]
-bincode = "1.3.3"
 serde = { version = "1", features = ["derive"] }
