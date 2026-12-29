@@ -368,15 +368,13 @@ pub struct Picture {
     painter: Arc<egui::mutex::Mutex<FramePainter>>,
     /// Another for every frame, and the same until there is one.
     callback: PaintCallback,
-    /// The pane that `callback` paints small, if it does.
-    shrunk: Option<Shrunk>,
 }
 
 impl Picture {
     /// With nothing to show yet.
     pub fn new(context: &Context) -> Self {
         let painter = Arc::new(egui::mutex::Mutex::new(FramePainter::new(context)));
-        Self { callback: callback(painter.clone()), shrunk: None, painter }
+        Self { callback: callback(painter.clone()), painter }
     }
 
     pub fn show(&mut self, frame: Frame) {
@@ -384,7 +382,6 @@ impl Picture {
         // The window presents what it shows again only once a shape in it is
         // another, and it does not look at frames.
         self.callback = callback(self.painter.clone());
-        self.shrunk = None;
     }
 
     pub fn callback(&self) -> PaintCallback {
@@ -394,15 +391,6 @@ impl Picture {
     /// As `FramePainter::set_fill`.
     pub fn set_fill(&self, color: egui::Color32) {
         self.painter.lock().set_fill(color);
-    }
-
-    /// What paints `pane`, with the frame in it, scaled to its place.
-    pub fn small(&mut self, pane: Shrunk) -> PaintCallback {
-        if self.shrunk != Some(pane) {
-            self.callback = miniature(self.painter.clone(), pane);
-            self.shrunk = Some(pane);
-        }
-        self.callback()
     }
 
     /// Show nothing.
