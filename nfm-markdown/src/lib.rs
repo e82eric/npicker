@@ -88,7 +88,8 @@ fn of(color: Option<Rgb>) -> Color {
     color.map_or(Color::Default, Color::Rgb)
 }
 
-/// How the lines being written are laid out: see `Paragraph`.
+/// How the lines being written are laid out: see `Paragraph`. They break between words
+/// unless they are told not to.
 #[derive(Clone)]
 struct Format {
     words: bool,
@@ -102,7 +103,7 @@ struct Format {
 impl Default for Format {
     fn default() -> Self {
         Self {
-            words: false,
+            words: true,
             hang: Vec::new(),
             fill: None,
             size: CELL as u16,
@@ -128,6 +129,8 @@ pub struct DocumentWriter {
     current: Vec<(String, Style)>,
     /// Whether the last line ended was empty, so blank lines don't repeat.
     blank: bool,
+    /// The length in bytes of the last line ended.
+    last_len: usize,
     format: Format,
     /// The lines ended, for tests.
     #[cfg(test)]
@@ -135,6 +138,16 @@ pub struct DocumentWriter {
 }
 
 impl DocumentWriter {
+    /// The index of the line being written.
+    pub fn line(&self) -> usize {
+        self.document.paragraphs.len()
+    }
+
+    /// The length in bytes of the last line ended, for a range that ends there.
+    pub fn last_line_len(&self) -> usize {
+        self.last_len
+    }
+
     /// Each line's text so far.
     #[cfg(test)]
     pub(crate) fn texts(&self) -> Vec<String> {
@@ -200,6 +213,7 @@ impl DocumentWriter {
         #[cfg(test)]
         self.rows.push(line.clone());
         self.blank = line.is_empty() && figure.is_none();
+        self.last_len = line.iter().map(|(text, _)| text.len()).sum();
         let Format {
             words,
             hang,
@@ -491,7 +505,7 @@ impl<'a> Markdown<'a> {
         }
         self.out.finish_line();
         self.out.set_hang(Vec::new());
-        self.out.set_word_wrap(false);
+        self.out.set_word_wrap(true);
         self.out.set_fill(None);
         if self.gap {
             self.out.blank_line();
@@ -1337,6 +1351,18 @@ mod tests {
             lines("# Title\n\nSome *text*\nwrapped `code`.\n\nNext."),
             ["Title", "", "Some text wrapped code.", "", "Next.", ""]
         );
+    }
+
+    #[test]
+    fn lines_of_no_markdown_are_among_it_and_break_between_words() {
+        let mut writer = DocumentWriter::default();
+        writer.markdown("```\ncode\n```", &Theme::default(), &|_| None);
+        assert_eq!(writer.line(), 2);
+        writer.line_of("typed\u{1b} – so", Style::default());
+        // What was dropped is not counted.
+        assert_eq!((writer.line(), writer.last_line_len()), (3, "typed – so".len()));
+        let words: Vec<_> = writer.finish().0.paragraphs.iter().map(|line| line.words).collect();
+        assert_eq!(words, [false, true, true]);
     }
 
     #[test]

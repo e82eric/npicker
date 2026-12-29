@@ -1513,6 +1513,8 @@ dependencies = [
  "egui_glow",
  "glow",
  "nfm-copy-mode",
+ "nfm-lines",
+ "nfm-markdown",
  "nfm-picker-sources",
  "nfm-preview-command",
  "nfm_search_core",

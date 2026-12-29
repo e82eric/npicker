@@ -7,6 +7,7 @@ pub mod copy_document;
 pub mod fed;
 pub mod icons;
 pub mod keys;
+mod lines_document;
 mod output;
 mod page_painter;
 mod pages;

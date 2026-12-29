@@ -14,8 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-mod styled;
-
 /// How often what was printed so far is shown.
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 /// The most that is kept of what the program prints. It is stopped past this.
@@ -252,7 +250,7 @@ pub fn document(format: Format, text: &[u8], notes: &[String]) -> Arc<StyledDocu
             for note in notes {
                 writer.line_of(note, dim);
             }
-            styled::styled(&writer.finish().0)
+            StyledDocument::from_lines(&writer.finish().0)
         }
     }
 }
