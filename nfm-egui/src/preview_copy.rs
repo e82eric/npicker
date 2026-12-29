@@ -689,6 +689,36 @@ mod yank_paint_tests {
     }
 
     #[test]
+    fn a_match_goes_on_in_the_next_row_of_a_line_that_breaks_between_words() {
+        use crate::styled_document::{DocumentBuilder, LineFormat};
+        let mut builder = DocumentBuilder::default();
+        let format = LineFormat {
+            word_wrap: true,
+            hang: vec![("  ".into(), Default::default())],
+            ..Default::default()
+        };
+        let text = "- one two three";
+        let columns: Vec<u32> = (0..text.len() as u32).collect();
+        builder.push_line(text, &columns, &[], &format).unwrap();
+        let layout = builder.finish().layout(13, &crate::Cancellation::test()).unwrap();
+        let mut copy = PreviewCopyMode::host(layout, 0, 4).unwrap();
+        let found = search_matches(&copy.document, "two three", false, &Default::default());
+        let at = |x, y| CellPosition { x, y };
+        assert_eq!(found.unwrap(), [CellRange { start: at(6, 0), end: at(6, 1) }]);
+        // Neither the blanks after the first row nor the indent of the next are in it.
+        let mut appearance = Appearance::default();
+        appearance.palette.search_active_background = Some(egui::Color32::BLUE);
+        let ctx = Context::default();
+        let typed = ["/", "two three"].map(|text| Event::Text(text.into()));
+        let _ = paint(&ctx, &mut copy, &[&[key(Key::Slash)][..], &typed].concat());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            copy.paint(ui, &appearance, 4)
+        });
+        output.textures_delta.clear();
+        assert_eq!(colored_cells(&output, egui::Color32::BLUE), text[6..].len());
+    }
+
+    #[test]
     fn live_search_hides_cursor_and_colors_entire_active_match() {
         let ctx = Context::default();
         let mut appearance = Appearance::default();
@@ -2284,6 +2314,10 @@ impl PreviewCopyMode {
                     }
                 }
             }
+            let text = source.as_ref().and_then(|source| {
+                let columns = &source.text.columns;
+                Some(*columns.first()?..=*columns.last()?)
+            });
             for (x, cell) in row.iter_mut().enumerate() {
                 let mut glyph_x = x;
                 if let Some(source) = &source {
@@ -2299,7 +2333,8 @@ impl PreviewCopyMode {
                 // A match goes on in the next row, and has none of the blanks
                 // between.
                 let matched = |range: &CellRange| {
-                    x < text_columns && contains(*range, false, glyph_x as u32, absolute)
+                    text.as_ref().is_some_and(|text| text.contains(&(glyph_x as u32)))
+                        && contains(*range, false, glyph_x as u32, absolute)
                 };
                 if cell.background == appearance.palette.background {
                     cell.background = egui::Color32::TRANSPARENT;

@@ -590,11 +590,11 @@ impl DocumentLayout {
             widths[x] = width as u8;
             x += width;
         }
-        while x < self.columns {
-            text.push(' ');
-            offsets.push(x as u32);
-            widths[x] = 1;
-            x += 1;
+        widths[x..].fill(1);
+        // Those after a row that goes on in the next are not in its line.
+        if !row.wraps {
+            text.extend(std::iter::repeat_n(' ', self.columns - x));
+            offsets.extend(x as u32..self.columns as u32);
         }
         Some(DocumentRow {
             text: TextRow {
@@ -791,12 +791,13 @@ impl CopyDocument for DocumentLayout {
             for (byte, grapheme) in row.text.text.grapheme_indices(true) {
                 let x = row.text.columns[byte];
                 let width = row.widths[x as usize] as u32;
-                if x <= right
-                    && x + width > left
-                    && (selection.rectangle || !layout_row.wraps || (x as usize) < layout_row.width)
-                {
+                if x <= right && x + width > left {
                     part.push_str(grapheme);
                 }
+            }
+            if selection.rectangle && layout_row.wraps {
+                let blanks = left.max(layout_row.width as u32)..right + 1;
+                part.extend(blanks.map(|_| ' '));
             }
             if selection.trim && (!layout_row.wraps || y == end.y || selection.rectangle) {
                 part.truncate(part.trim_end_matches(' ').len());
@@ -1120,6 +1121,17 @@ mod tests {
             trim: true,
         };
         assert_eq!(layout.selection_text(&selection).unwrap(), format!("{text}\n"));
+        // A block has the blank cells after a row, which the line has not.
+        let block = CopySelection {
+            range: crate::copy_mode::CellRange {
+                start: CellPosition { x: 4, y: 0 },
+                end: CellPosition { x: 11, y: 1 },
+            },
+            linewise: false,
+            rectangle: true,
+            trim: false,
+        };
+        assert_eq!(layout.selection_text(&block).unwrap(), "e two   \nree     ");
         // A place in the line is found past the hang.
         let three = text.find("three").unwrap();
         assert_eq!(

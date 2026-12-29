@@ -356,15 +356,18 @@ impl DocumentWriter {
 
 /// What `markdown` is made of, as it is read here.
 pub fn events(markdown: &str) -> Parser<'_> {
-    let options = Options::ENABLE_TABLES
+    let mut options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM
         | Options::ENABLE_MATH
         | Options::ENABLE_DEFINITION_LIST
-        | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+        | Options::ENABLE_HEADING_ATTRIBUTES;
+    // The parser would take the text between any two rules for front matter.
+    if markdown.starts_with("---") {
+        options |= Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    }
     Parser::new_ext(markdown, options)
 }
 
@@ -1556,6 +1559,10 @@ mod tests {
         assert_eq!(
             lines("---\ntitle: T\n---\n\n# Head {#id}"),
             ["title: T", "", "Head", ""]
+        );
+        assert_eq!(
+            lines("Text\n\n---\n**Files**\n- a\n\n---"),
+            ["Text", "", "", "", "Files", "", "• a", "", "", ""]
         );
         assert_eq!(lines("Cost $x^2$ here"), ["Cost x^2 here", ""]);
     }
