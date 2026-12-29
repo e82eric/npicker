@@ -225,6 +225,11 @@ impl Target {
         self.pool.len() as u64 * u64::from(self.size[0]) * u64::from(self.size[1]) * 4
     }
 
+    /// Let go of the textures that no frame holds.
+    pub(crate) fn rest(&mut self) {
+        self.pool.retain(|texture| Arc::strong_count(texture) > 1);
+    }
+
     /// A texture that no frame holds, created if every one is in use.
     fn acquire(&mut self, device: &wgpu::Device, usage: wgpu::TextureUsages) -> Arc<Pooled> {
         if let Some(free) = self.pool.iter().find(|t| Arc::strong_count(t) == 1) {

@@ -204,6 +204,12 @@ impl Drawer {
         Ok(self.canvas.draw(&View { size: scene.size, cell: self.sheet.cell, edge: self.edge, bands: &self.bands, clip, background: colors.background, cursor }))
     }
 
+    /// Nothing is drawn for a while: keep no texture but those of the frames there are.
+    /// The next frame makes another.
+    pub fn rest(&mut self) {
+        self.canvas.rest();
+    }
+
     /// Build the rows that are not as they were.
     fn build(&mut self, scene: &Scene<'_>, colors: &Colors, composed: Option<&Composed>) {
         let Scene { page, changed, look, .. } = *scene;

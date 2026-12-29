@@ -517,6 +517,13 @@ impl Canvas {
         self.context.finish(encoder.finish(), self.target.as_ref().unwrap(), texture)
     }
 
+    /// Let go of the textures that are kept for the next pictures.
+    pub(crate) fn rest(&mut self) {
+        self.target.iter_mut().for_each(Target::rest);
+        #[cfg(any(test, feature = "inspect"))]
+        self.counted.has(self.bytes());
+    }
+
     /// Of what it has on the GPU, but for pictures and the textures of its font.
     #[cfg(any(test, feature = "inspect"))]
     fn bytes(&self) -> u64 {
