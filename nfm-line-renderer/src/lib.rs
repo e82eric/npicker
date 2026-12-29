@@ -100,6 +100,8 @@ pub struct Drawer {
     fills: Vec<Fill>,
     glyphs: Vec<cells::Glyph>,
     bands: Vec<Band>,
+    /// Which of them has the row that the cursor is on.
+    cursor_band: usize,
     /// How large text is that is of another size, by the place in `Canvas::bound` of its
     /// glyphs, less one.
     sizes: Vec<(u16, Arc<Sheet>)>,
@@ -148,6 +150,7 @@ impl Drawer {
             fills: Default::default(),
             glyphs: Default::default(),
             bands: Default::default(),
+            cursor_band: 0,
             sizes: Default::default(),
         }
     }
@@ -191,10 +194,14 @@ impl Drawer {
         let colors = page.colors.as_ref().unwrap_or(&theme.colors);
         let composed = Composed::new(look.composed, page, &self.sheet);
         self.build(scene, colors, composed.as_ref());
-        let cursor = match composed {
-            Some(_) => None,
-            None => cursor::cursor(page, colors, &theme, look, &self.rows, &mut self.sheet.read()),
-        };
+        let cursor = page.cursor.at.filter(|_| composed.is_none()).and_then(|[_, y]| {
+            let sheet = match self.bands[self.cursor_band].bound {
+                0 => &self.sheet,
+                other => &self.sizes[other - 1].1,
+            };
+            let at = if page.is_even() { y } else { 0 };
+            cursor::cursor(page, colors, &theme, look, &self.rows, (self.cursor_band, at), &mut sheet.read())
+        });
         pictures::place(&mut self.canvas, &self.context, self.sheet.cell, scene);
         self.canvas.bound.resize_with(1 + self.sizes.len(), Default::default);
         for (sheet, bound) in [&self.sheet].into_iter().chain(self.sizes.iter().map(|(_, sheet)| sheet)).zip(&mut self.canvas.bound) {
@@ -225,6 +232,9 @@ impl Drawer {
         let before = self.built.take().filter(|before| (before.columns, before.rows, before.even) == (now.columns, now.rows, now.even) && before.colors == now.colors);
         self.rows.resize_with(page.rows.into(), Row::default);
         let empty = Line::default();
+        // Which row of cells one is drawn in, and with what.
+        let at = |y| if now.even { y } else { 0 };
+        let sized = |y: u16| page.lines.get(usize::from(y)).and_then(|line| line.form).and_then(|form| self.sheet.sized(form.size));
         let mut any = false;
         let mut again = false;
         for (y, row) in (0..page.rows).zip(&mut self.rows) {
@@ -234,14 +244,14 @@ impl Drawer {
             any = true;
             let composed = composed.filter(|composed| composed.row == y);
             again |= composed.is_some();
-            let around = Around { page, colors, theme: &self.theme, y, at: if now.even { y } else { 0 }, links: look.links, composed: composed.map(|composed| composed.columns.clone()) };
+            let around = Around { page, colors, theme: &self.theme, y, at: at(y), links: look.links, composed: composed.map(|composed| composed.columns.clone()) };
             let line = page.lines.get(usize::from(y)).unwrap_or(&empty);
-            let sized = line.form.and_then(|form| self.sheet.sized(form.size));
-            self.builder.build(row, line, &around, &mut sized.as_ref().unwrap_or(&self.sheet).read());
+            self.builder.build(row, line, &around, &mut sized(y).as_ref().unwrap_or(&self.sheet).read());
         }
         // After all rows: which fonts are found depends on what was asked before.
         if let Some(composed) = composed.filter(|_| again) {
-            composed.draw(&mut self.rows[usize::from(composed.row)], page.columns, colors, &mut self.sheet.read());
+            let y = composed.row;
+            composed.draw(&mut self.rows[usize::from(y)], at(y), page.columns, colors, &mut sized(y).as_ref().unwrap_or(&self.sheet).read());
         }
         let even = now.even;
         self.built = Some(now);
@@ -256,6 +266,7 @@ impl Drawer {
         self.fills.clear();
         self.glyphs.clear();
         self.bands.clear();
+        self.cursor_band = 0;
         self.sizes.clear();
         let cell = self.sheet.cell.map(|side| side as f32);
         let mut gathered = [0, 0];
@@ -275,7 +286,10 @@ impl Drawer {
         let thin = (cell[1] / 20.0).round().max(1.0);
         let wide = (cell[1] / 12.0).round().max(1.0);
         let down = |place: i64| (place as f32 * cell[1] / CELL as f32).round();
-        for ((row, line), top) in self.rows.iter().zip(page.lines.iter().map(Some).chain(std::iter::repeat(None))).zip(page.tops()) {
+        for (((y, row), line), top) in (0..).zip(&self.rows).zip(page.lines.iter().map(Some).chain(std::iter::repeat(None))).zip(page.tops()) {
+            if page.cursor.at.is_some_and(|at| at[1] == y) {
+                self.cursor_band = self.bands.len();
+            }
             self.fills.extend_from_slice(&row.fills);
             self.glyphs.extend_from_slice(&row.glyphs);
             let form = line.and_then(|line| line.form).unwrap_or_default();

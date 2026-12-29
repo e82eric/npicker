@@ -23,7 +23,6 @@ pub struct Page {
     /// None for the colors of whoever draws the page. They are not sent.
     #[serde(skip)]
     pub colors: Option<Colors>,
-    /// That of a terminal: a page whose lines are not all a cell high has none.
     pub cursor: Cursor,
 }
 
@@ -238,6 +237,10 @@ pub struct Cursor {
     pub password_input: bool,
     /// The color the program gave it (OSC 12).
     pub color: Option<[u8; 3]>,
+    /// Of the text that a block is on. None for that of whoever draws the page. It is
+    /// not sent.
+    #[serde(skip)]
+    pub text: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,9 +316,6 @@ impl Page {
         }
         if self.cursor.at.is_some_and(|[x, y]| x >= self.columns || y >= self.rows) {
             return Err("a cursor outside the page");
-        }
-        if self.cursor.at.is_some() && !self.is_even() {
-            return Err("a cursor on lines of other heights");
         }
         if self.above > 0 && self.lines.first().and_then(|line| line.form).is_none_or(|form| form.height / CELL <= self.above) {
             return Err("a page that starts under its first line");
@@ -395,6 +395,7 @@ mod tests {
                 blinking: true,
                 password_input: false,
                 color: Some([9, 8, 7]),
+                text: None,
             },
         }
     }
@@ -402,6 +403,9 @@ mod tests {
     #[test]
     fn a_page_that_is_wrong_is_an_error() {
         assert_eq!(page().check(), Ok(()));
+        // Its first line is higher than a cell.
+        let cursor = Cursor { at: Some([0, 1]), ..Cursor::default() };
+        assert_eq!(Page { cursor, ..page() }.check(), Ok(()));
         let refused = |change: &dyn Fn(&mut Page)| {
             let mut page = page();
             change(&mut page);
@@ -415,7 +419,6 @@ mod tests {
         assert_eq!(refused(&|page| page.lines[1].selected = Some([3, 312])), "a row wider than the page");
         assert_eq!(refused(&|page| page.lines[0].spans[0].style = 3), "a style or a link that is not there");
         assert_eq!(refused(&|page| page.links.clear()), "a style or a link that is not there");
-        assert_eq!(refused(&|page| page.cursor.at = Some([0, 1])), "a cursor on lines of other heights");
         assert_eq!(refused(&|page| page.above = 12), "a page that starts under its first line");
         assert_eq!(refused(&|page| page.lines[0].form = None), "a page that starts under its first line");
         let form = |change: &dyn Fn(&mut Form)| refused(&|page| change(page.lines[0].form.as_mut().unwrap()));

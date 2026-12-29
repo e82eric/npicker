@@ -381,6 +381,8 @@ pub(crate) struct View<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Cursor {
+    /// Which of the bands its cell is in.
+    pub(crate) band: usize,
     pub(crate) glyph: Glyph,
     /// For one that is under the text: how many cells it is on, and what color the
     /// text on it has.
@@ -466,9 +468,11 @@ impl Canvas {
             cursor_cells,
             cursor_text: [r, g, b, 255],
         };
-        let of = |band: &Band| Globals {
+        let of = |number: usize, band: &Band| Globals {
             shift: [0, 1].map(|i| globals.shift[i] + band.at[i] * globals.scale[i]),
             cell: band.cell,
+            // The cells of each line can be the same as those of the others.
+            cursor_cells: if view.cursor.is_some_and(|cursor| cursor.band == number) { cursor_cells } else { 0 },
             ..globals
         };
         let pipelines = self.context.cells();
@@ -490,25 +494,27 @@ impl Canvas {
             }
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::UnderCells);
             pass.set_pipeline(&pipelines.fill);
-            for band in view.bands {
-                pass.set_immediates(0, bytes(&[of(band)]));
+            for (number, band) in view.bands.iter().enumerate() {
+                pass.set_immediates(0, bytes(&[of(number, band)]));
                 self.fills.draw(&mut pass, band.fills.clone());
             }
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::UnderText);
             pass.set_pipeline(&pipelines.text);
-            pass.set_immediates(0, bytes(&[globals]));
-            pass.set_bind_group(0, self.bound[0].group.as_ref().expect("the textures of a font"), &[]);
-            // A block is under all text, and the others are over it.
-            if cursor_cells > 0 {
-                self.cursor.draw(&mut pass, 0..self.cursor.count);
-            }
-            for band in view.bands {
-                pass.set_immediates(0, bytes(&[of(band)]));
+            let put = |pass: &mut wgpu::RenderPass<'_>, number: usize, vertices: &Vertices, range| {
+                let band = &view.bands[number];
+                pass.set_immediates(0, bytes(&[of(number, band)]));
                 pass.set_bind_group(0, self.bound[band.bound].group.as_ref().expect("the textures of a font"), &[]);
-                self.glyphs.draw(&mut pass, band.glyphs.clone());
+                vertices.draw(pass, range);
+            };
+            // A block is under all text, and the others are over it.
+            if let Some(cursor) = view.cursor.filter(|_| cursor_cells > 0) {
+                put(&mut pass, cursor.band, &self.cursor, 0..1);
             }
-            if cursor_cells == 0 {
-                self.cursor.draw(&mut pass, 0..self.cursor.count);
+            for (number, band) in view.bands.iter().enumerate() {
+                put(&mut pass, number, &self.glyphs, band.glyphs.clone());
+            }
+            if let Some(cursor) = view.cursor.filter(|_| cursor_cells == 0) {
+                put(&mut pass, cursor.band, &self.cursor, 0..1);
             }
             self.draw_pictures(&mut pass, pipelines, &globals, Layer::OverText);
         }

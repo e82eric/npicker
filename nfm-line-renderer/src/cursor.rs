@@ -11,8 +11,9 @@ use std::ops::Range;
 /// A lock, in the font for symbols.
 const LOCK: char = '\u{f023}';
 
-/// The cursor of `page` as it is drawn on its row, which has been built.
-pub(crate) fn cursor(page: &Page, colors: &Colors, theme: &Theme, look: &Look<'_>, rows: &[Row], reader: &mut Reader<'_>) -> Option<cells::Cursor> {
+/// The cursor of `page` as it is drawn on its row, which has been built, and is row `at`
+/// of the cells of band `band`. `reader` is for text of the size of that.
+pub(crate) fn cursor(page: &Page, colors: &Colors, theme: &Theme, look: &Look<'_>, rows: &[Row], (band, at): (usize, u16), reader: &mut Reader<'_>) -> Option<cells::Cursor> {
     let cursor = &page.cursor;
     let [x, y] = cursor.at?;
     let mark = if cursor.password_input {
@@ -49,8 +50,9 @@ pub(crate) fn cursor(page: &Page, colors: &Colors, theme: &Theme, look: &Look<'_
     let [r, g, b] = cursor.color.or(theme.cursor).unwrap_or(colors.foreground);
     let behind = rows[usize::from(y)].behind(x).unwrap_or(colors.background);
     Some(cells::Cursor {
-        glyph: Glyph { kind: Kind::Cursor, ..glyph_of(&placed, [x, y], [r, g, b, 255], behind) },
-        under: (mark == Some(Mark::BlockCursor)).then(|| (cells.into(), theme.cursor_text.unwrap_or(colors.background))),
+        band,
+        glyph: Glyph { kind: Kind::Cursor, ..glyph_of(&placed, [x, at], [r, g, b, 255], behind) },
+        under: (mark == Some(Mark::BlockCursor)).then(|| (cells.into(), cursor.text.or(theme.cursor_text).unwrap_or(colors.background))),
     })
 }
 
@@ -82,14 +84,15 @@ impl Composed {
         Some(Self { characters, row, columns: start..start + width as u16 })
     }
 
-    /// Add it to its row, which was built without what is in its columns.
-    pub(crate) fn draw(&self, row: &mut Row, columns: u16, colors: &Colors, reader: &mut Reader<'_>) {
+    /// Add it to its row, which was built without what is in its columns, as row `at` of
+    /// cells.
+    pub(crate) fn draw(&self, row: &mut Row, at: u16, columns: u16, colors: &Colors, reader: &mut Reader<'_>) {
         let [r, g, b] = colors.foreground;
         let mut put = |placed: Placed, x| {
             if !placed.size.contains(&0) {
                 // As Ghostty has it, one with colors of its own is read from the
                 // texture of those without.
-                row.glyphs.push(Glyph { kind: Kind::Letter, ..glyph_of(&placed, [x, self.row], [r, g, b, 255], colors.background) });
+                row.glyphs.push(Glyph { kind: Kind::Letter, ..glyph_of(&placed, [x, at], [r, g, b, 255], colors.background) });
             }
         };
         let mut x = self.columns.start;

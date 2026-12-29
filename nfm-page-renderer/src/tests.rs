@@ -51,10 +51,7 @@ impl Host for App {
     }
 
     fn bare_drawer(&self, context: &Context, scale: f32) -> Result<Drawer, String> {
-        let font = Patterns { cell: self.cell(scale).unwrap(), drawn: Default::default() };
-        let colors = nfm_lines::Colors { foreground: [200; 3], background: [20; 3], palette: [[0; 3]; 256] };
-        let theme = Theme { colors, cursor: None, cursor_text: None, selection_foreground: None, selection_background: None };
-        Ok(Drawer::new(context, Arc::new(Sheet::new(Box::new(font), context)), Arc::new(theme), [0, 0]))
+        Ok(drawer(context, self.cell(scale).unwrap()))
     }
 
     fn settings(&self) -> u64 {
@@ -68,6 +65,13 @@ impl Host for App {
     fn report(&self, error: &str) {
         self.reported.borrow_mut().push(error.into());
     }
+}
+
+fn drawer(context: &Context, cell: [u32; 2]) -> Drawer {
+    let font = Patterns { cell, drawn: Default::default() };
+    let colors = nfm_lines::Colors { foreground: [200; 3], background: [20; 3], palette: [[0; 3]; 256] };
+    let theme = Theme { colors, cursor: None, cursor_text: None, selection_foreground: None, selection_background: None };
+    Drawer::new(context, Arc::new(Sheet::new(Box::new(font), context)), Arc::new(theme), [0, 0])
 }
 
 /// A font whose every glyph is dots of its own, in as many cells as it is given.
@@ -119,8 +123,9 @@ impl Fonts for Patterns {
         Ok(shown.map(|character| Shaped { glyph: Glyph { number: character.codepoint, font }, cell: character.cell, offset: [0; 2] }).collect())
     }
 
-    fn sized(&self, _: u16) -> Result<Box<dyn Fonts>, String> {
-        Err("a page has text of one size".into())
+    fn sized(&self, size: u16) -> Result<Box<dyn Fonts>, String> {
+        let cell = self.cell.map(|side| side * u32::from(size) / nfm_lines::CELL);
+        Ok(Box::new(Self { cell, drawn: Default::default() }))
     }
 
     fn width(&self, character: char) -> u8 {
@@ -618,4 +623,57 @@ fn the_window_is_woken_for_a_frame_that_is_late() {
         }
     }
     assert!(on_time > 10, "{on_time}");
+}
+
+/// On lines of any height a cursor is as on the line alone, in the font of its size, and
+/// the other lines are as without one.
+#[test]
+fn a_cursor_is_at_the_place_and_of_the_size_of_its_line() {
+    use nfm_line_renderer::{Look, Scene};
+    use nfm_lines::{Cursor, CursorShape, Form, Line, Page, Span, Text};
+    const WIDTH: u32 = 96;
+    let gpu = &gpu();
+    let draw = |drawer: &mut Drawer, page: &Page, height: u32, focused| {
+        page.check().unwrap();
+        let every: Vec<u16> = (0..page.rows).collect();
+        let (pictures, album, figures) = Default::default();
+        let look = Look::plain(focused, true);
+        let scene = Scene { page, changed: &every, pictures: &pictures, album: &album, figures: &figures, look: &look, size: [WIDTH, height] };
+        gpu.context.read(&drawer.draw(&scene).unwrap())
+    };
+    let line = |form| {
+        let span = |text| Span { style: 0, link: 0, text };
+        Line { spans: vec![span(Text::Wide("猫".into())), span(Text::Narrow("same".into()))], form, ..Line::default() }
+    };
+    let page = |columns, rows, lines| Page { columns, rows, lines, above: 0, styles: Vec::new(), links: Vec::new(), colors: None, cursor: Cursor::default() };
+    // The rule is another band between those of the lines.
+    let heading = Form { height: 200, size: 150, rule: Some([1, 2, 3]), figure: None };
+    let all = page(12, 6, vec![line(Some(heading)), line(None), line(Some(heading)), line(None)]);
+    let rows = |image: &[u8], from: u32, to: u32| image[(from * WIDTH * 4) as usize..(to * WIDTH * 4) as usize].to_vec();
+    let mut drawers = [drawer(&gpu.context, [8, 16]), drawer(&gpu.context, [12, 24])];
+    let plain = draw(&mut drawers[0], &all, 96, true);
+    // Each line, where it is, how high its text is, and whose font that is of.
+    for (y, top, high, font) in [(0, 0, 24, 1), (1, 32, 16, 0), (2, 48, 24, 1), (3, 80, 16, 0)] {
+        // Both cells of the wide character, a letter, and past the text.
+        for x in [0, 1, 3, 7] {
+            for shape in [CursorShape::Block, CursorShape::HollowBlock, CursorShape::Bar, CursorShape::Underline] {
+                for focused in [true, false] {
+                    let cursor = |y| Cursor { at: Some([x, y]), shape, visible: true, color: Some([250, 100, 0]), text: Some([0, 90, 250]), ..Cursor::default() };
+                    let alone = Page { cursor: cursor(0), ..page((WIDTH / [8, 12][font]) as u16, 1, vec![line(None)]) };
+                    let alone = draw(&mut drawers[font], &alone, high, focused);
+                    let mut all = Page { cursor: cursor(y), ..all.clone() };
+                    let image = draw(&mut drawers[0], &all, 96, focused);
+                    let name = format!("{shape:?} at {x} of line {y}, {}", if focused { "with focus" } else { "without" });
+                    assert!(rows(&image, top, top + high) == alone, "{name}");
+                    assert!(rows(&image, top, top + high) != rows(&plain, top, top + high), "{name}");
+                    assert!(rows(&image, 0, top) == rows(&plain, 0, top), "above {name}");
+                    assert!(rows(&image, top + high, 96) == rows(&plain, top + high, 96), "under {name}");
+                    // With the upper half of the first line out of view.
+                    all.above = 1;
+                    let cut = draw(&mut drawers[0], &all, 96, focused);
+                    assert!(rows(&cut, 0, 80) == rows(&image, 16, 96), "cut, {name}");
+                }
+            }
+        }
+    }
 }
