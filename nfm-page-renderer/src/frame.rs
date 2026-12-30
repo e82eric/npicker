@@ -260,8 +260,10 @@ impl FramePainter {
         let Some(frame) = &self.current else {
             return;
         };
-        let viewport = info.viewport_in_pixels();
-        let (width, height) = (viewport.width_px as f32, viewport.height_px as f32);
+        // All of the rectangle, also where that is past the window: egui gives the part of it
+        // that is in the window, and the frame would begin at the start of that.
+        let [left, top, width, height] = viewport(info.viewport, info.pixels_per_point);
+        pass.set_viewport(left, top, width, height, 0.0, 1.0);
         let group = self.group.get_or_insert_with(|| {
             self.context
                 .device()
@@ -304,6 +306,13 @@ impl FramePainter {
         pass.set_immediates(0, as_bytes(&immediates));
         pass.draw(0..3, 0..1);
     }
+}
+
+/// `rect` in whole pixels: its left, top, width and height.
+fn viewport(rect: egui::Rect, pixels_per_point: f32) -> [f32; 4] {
+    let pixels = |points: f32| (points * pixels_per_point).round();
+    let (left, top) = (pixels(rect.left()), pixels(rect.top()));
+    [left, top, pixels(rect.right()) - left, pixels(rect.bottom()) - top]
 }
 
 fn as_bytes(value: &PaneImmediates) -> &[u8] {
@@ -413,6 +422,12 @@ impl Drop for Picture {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_frame_partly_past_the_window_keeps_its_place_and_size() {
+        let rect = egui::Rect::from_min_size(egui::pos2(4.2, -40.0), egui::vec2(100.0, 60.0));
+        assert_eq!(super::viewport(rect, 1.5), [6.0, -60.0, 150.0, 90.0]);
+    }
+
     #[test]
     fn resizing_keeps_old_frame_pixels_at_the_same_size() {
         for viewport in [[400.0, 300.0], [800.0, 600.0], [1200.0, 900.0]] {
