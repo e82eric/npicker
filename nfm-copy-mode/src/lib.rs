@@ -5,5 +5,6 @@ pub mod copy_controller;
 pub mod copy_mode;
 pub mod document_search;
 pub mod keys;
+pub mod quick_select;
 pub mod search_service;
 mod view;

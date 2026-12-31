@@ -1775,7 +1775,7 @@ impl PreviewCopyMode {
         }
         if self.quick_select.is_some() {
             for index in 0..events.len() {
-                let action = self.quick_select.as_mut().unwrap().input(events, index);
+                let action = crate::quick_select::input(self.quick_select.as_mut().unwrap(), events, index);
                 match action {
                     crate::quick_select::InputAction::Cancel => return self.cancel_quick_select(),
                     crate::quick_select::InputAction::Page(down) => {
