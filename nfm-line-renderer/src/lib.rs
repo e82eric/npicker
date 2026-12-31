@@ -256,13 +256,13 @@ impl Drawer {
         let even = now.even;
         self.built = Some(now);
         if any || !even {
-            self.gather(page);
+            self.gather(page, colors);
             self.canvas.set(&self.fills, &self.glyphs);
         }
     }
 
     /// Have what all rows have one after the other, and where it is drawn.
-    fn gather(&mut self, page: &Page) {
+    fn gather(&mut self, page: &Page, colors: &Colors) {
         self.fills.clear();
         self.glyphs.clear();
         self.bands.clear();
@@ -312,7 +312,7 @@ impl Drawer {
                 let y = (y + (cell[1] * size).round()).min(end - thin);
                 put(color, [0.0, y], [f32::from(page.columns) * cell[0], thin]);
             }
-            if let Some((figure, color)) = form.figure.and_then(|figure| Some((figure, figure.frame?))) {
+            if let Some((figure, color)) = form.figure.and_then(|figure| Some((figure, row::resolved(figure.frame?, colors)?))) {
                 let [width, height] = pixels(figure.size, self.sheet.cell).map(|side| side as f32);
                 let x = f32::from(figure.column) * cell[0];
                 put(color, [x, y], [width, wide]);

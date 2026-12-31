@@ -64,7 +64,7 @@ fn said(span: &Span) -> (String, u32) {
 fn style_of(style: &Plain) -> Style {
     let color = |color| match color {
         Color::Rgb([red, green, blue]) => Some(Color32::from_rgb(red, green, blue)),
-        Color::Default | Color::Palette(_) => None,
+        Color::Default | Color::Palette(_) | Color::Theme(_) => None,
     };
     let flags = [
         (Plain::BOLD, 1),

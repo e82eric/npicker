@@ -321,6 +321,15 @@ pub(crate) fn width_at(line: &Line, x: u16) -> Width {
 /// How much is seen of faint text, of 255.
 const FAINT: u8 = 128;
 
+/// The default is none: it is another for text than for what is behind that.
+pub(crate) fn resolved(color: Color, colors: &Colors) -> Option<[u8; 3]> {
+    match color {
+        Color::Default | Color::Theme(_) => None,
+        Color::Palette(i) => Some(colors.palette[usize::from(i)]),
+        Color::Rgb(rgb) => Some(rgb),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Resolved {
     style: Style,
@@ -332,11 +341,7 @@ struct Resolved {
 
 impl Resolved {
     fn new(style: Style, colors: &Colors) -> Self {
-        let color = |color| match color {
-            Color::Default => None,
-            Color::Palette(i) => Some(colors.palette[usize::from(i)]),
-            Color::Rgb(rgb) => Some(rgb),
-        };
+        let color = |color| resolved(color, colors);
         Self {
             style,
             inverse: style.flags & Style::INVERSE != 0,

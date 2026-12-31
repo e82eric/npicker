@@ -81,7 +81,7 @@ pub struct Figure {
     /// Its width and its height, in hundredths of a cell's.
     pub size: [u32; 2],
     /// A line around it: something is on it.
-    pub frame: Option<[u8; 3]>,
+    pub frame: Option<Color>,
 }
 
 /// Text of one style. Its style and link are indices into the page's tables,
@@ -156,6 +156,9 @@ pub enum Color {
     Default,
     Palette(u8),
     Rgb([u8; 3]),
+    /// What whoever draws the page has for something that whoever made it names by this
+    /// number. It is to be put in its place first: until then it is none.
+    Theme(u8),
 }
 
 /// What the unresolved colors stand for.
